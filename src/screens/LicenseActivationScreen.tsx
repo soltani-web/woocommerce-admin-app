@@ -10,15 +10,19 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  Linking,
 } from 'react-native';
-import { KeyRound, ShieldCheck, Smartphone, CheckCircle, HelpCircle } from 'lucide-react-native';
-import { LicenseService, getDeviceId } from '../services/licenseService';
+import { KeyRound, ShieldCheck, Smartphone, ExternalLink } from 'lucide-react-native';
+import { LicenseService, getDeviceId, LICENSE_SERVER_URL } from '../services/licenseService';
+import { useTheme } from '../context/ThemeContext';
+import { FONTS } from '../theme/theme';
 
 interface Props {
   onSuccess: () => void;
 }
 
 export const LicenseActivationScreen: React.FC<Props> = ({ onSuccess }) => {
+  const { colors } = useTheme();
   const [licenseKey, setLicenseKey] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [deviceId, setDeviceId] = useState('');
@@ -51,25 +55,28 @@ export const LicenseActivationScreen: React.FC<Props> = ({ onSuccess }) => {
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: colors.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.iconCircle}>
-          <KeyRound size={40} color="#2563eb" />
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <View style={[styles.iconCircle, { backgroundColor: colors.primarySoft, borderColor: colors.cardBorder }]}>
+          <KeyRound size={40} color={colors.primary} />
         </View>
 
-        <Text style={styles.title}>فعال‌سازی لایسنس اپلیکیشن</Text>
-        <Text style={styles.subtitle}>
-          برای استفاده از امکانات مدیریت ووکامرس، لطفاً کد لایسنس دریافتی خود را وارد نمایید.
+        <Text style={[styles.title, { color: colors.text }]}>فعال‌سازی لایسنس اپلیکیشن</Text>
+        <Text style={[styles.subtitle, { color: colors.textMuted }]}>
+          برای استفاده از امکانات حرفه‌ای مدیریت ووکامرس، کد لایسنس دریافتی خود را وارد نمایید.
         </Text>
 
-        <View style={styles.card}>
-          <Text style={styles.label}>کد لایسنس شما</Text>
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
+          <Text style={[styles.label, { color: colors.textSecondary }]}>کد لایسنس شما</Text>
           <TextInput
-            style={styles.input}
-            placeholder="مثلاً: WCAPP-8F3A-99B2-41CD"
-            placeholderTextColor="#94a3b8"
+            style={[
+              styles.input,
+              { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text },
+            ]}
+            placeholder="مثلاً: WCAPP-8F3A-99B2"
+            placeholderTextColor={colors.textMuted}
             value={licenseKey}
             onChangeText={setLicenseKey}
             autoCapitalize="characters"
@@ -77,7 +84,7 @@ export const LicenseActivationScreen: React.FC<Props> = ({ onSuccess }) => {
           />
 
           <TouchableOpacity
-            style={[styles.btn, isLoading && styles.btnDisabled]}
+            style={[styles.btn, { backgroundColor: colors.primary }, isLoading && styles.btnDisabled]}
             onPress={handleActivate}
             disabled={isLoading}
           >
@@ -87,17 +94,31 @@ export const LicenseActivationScreen: React.FC<Props> = ({ onSuccess }) => {
               <Text style={styles.btnText}>تایید و فعال‌سازی</Text>
             )}
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.buyLinkBtn}
+            onPress={() => Linking.openURL(LICENSE_SERVER_URL)}
+          >
+            <ExternalLink size={14} color={colors.primary} />
+            <Text style={[styles.buyLinkText, { color: colors.primaryText }]}>
+              خرید آنلاین لایسنس از وب‌سایت
+            </Text>
+          </TouchableOpacity>
         </View>
 
         {/* Security badge & Device Info */}
-        <View style={styles.infoCard}>
+        <View style={[styles.infoCard, { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder }]}>
           <View style={styles.infoRow}>
-            <Text style={styles.infoText}>شناسه امنیتی دستگاه: {deviceId ? deviceId.slice(0, 16) + '...' : 'در حال شناسایی...'}</Text>
-            <Smartphone size={16} color="#64748b" style={{ marginLeft: 6 }} />
+            <Text style={[styles.infoText, { color: colors.textMuted }]}>
+              شناسه امنیتی دستگاه: {deviceId ? deviceId.slice(0, 16) + '...' : 'در حال شناسایی...'}
+            </Text>
+            <Smartphone size={16} color={colors.textMuted} style={{ marginLeft: 6 }} />
           </View>
           <View style={[styles.infoRow, { marginTop: 8 }]}>
-            <Text style={styles.infoText}>لایسنس به سخت‌افزار این گوشی قفل خواهد شد.</Text>
-            <ShieldCheck size={16} color="#16a34a" style={{ marginLeft: 6 }} />
+            <Text style={[styles.infoText, { color: colors.textMuted }]}>
+              لایسنس به سخت‌افزار این گوشی متصل خواهد شد.
+            </Text>
+            <ShieldCheck size={16} color={colors.success} style={{ marginLeft: 6 }} />
           </View>
         </View>
       </ScrollView>
@@ -106,10 +127,7 @@ export const LicenseActivationScreen: React.FC<Props> = ({ onSuccess }) => {
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
+  container: { flex: 1 },
   content: {
     padding: 24,
     justifyContent: 'center',
@@ -117,26 +135,23 @@ const styles = StyleSheet.create({
     minHeight: '100%',
   },
   iconCircle: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#eff6ff',
+    width: 84,
+    height: 84,
+    borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 20,
     borderWidth: 1,
-    borderColor: '#dbeafe',
   },
   title: {
+    ...FONTS.extrabold,
     fontSize: 20,
-    fontWeight: '800',
-    color: '#0f172a',
     textAlign: 'center',
     marginBottom: 8,
   },
   subtitle: {
+    ...FONTS.regular,
     fontSize: 13,
-    color: '#64748b',
     textAlign: 'center',
     lineHeight: 22,
     marginBottom: 24,
@@ -144,58 +159,58 @@ const styles = StyleSheet.create({
   },
   card: {
     width: '100%',
-    backgroundColor: '#ffffff',
-    borderRadius: 20,
+    borderRadius: 22,
     padding: 20,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    elevation: 3,
   },
   label: {
+    ...FONTS.bold,
     fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
     textAlign: 'right',
     marginBottom: 8,
   },
   input: {
-    backgroundColor: '#f8fafc',
+    ...FONTS.bold,
     borderWidth: 1.5,
-    borderColor: '#cbd5e1',
     borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 15,
-    fontWeight: '700',
-    color: '#0f172a',
     textAlign: 'center',
     letterSpacing: 1,
     marginBottom: 16,
   },
   btn: {
-    backgroundColor: '#2563eb',
     paddingVertical: 14,
     borderRadius: 12,
     alignItems: 'center',
   },
   btnDisabled: {
-    backgroundColor: '#93c5fd',
+    opacity: 0.6,
   },
   btnText: {
+    ...FONTS.bold,
     color: '#ffffff',
     fontSize: 15,
-    fontWeight: '700',
+  },
+  buyLinkBtn: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 14,
+    paddingVertical: 6,
+  },
+  buyLinkText: {
+    ...FONTS.semibold,
+    fontSize: 12,
   },
   infoCard: {
     width: '100%',
     marginTop: 20,
-    backgroundColor: '#f1f5f9',
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 14,
+    borderWidth: 1,
   },
   infoRow: {
     flexDirection: 'row-reverse',
@@ -203,8 +218,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   infoText: {
-    fontSize: 12,
-    color: '#64748b',
+    ...FONTS.regular,
+    fontSize: 11,
     textAlign: 'right',
   },
 });

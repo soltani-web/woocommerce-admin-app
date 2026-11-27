@@ -9,11 +9,34 @@ import {
   Alert,
   TextInput,
   Linking,
+  Switch,
 } from 'react-native';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import * as Clipboard from 'expo-clipboard';
 import { useStore } from '../context/StoreContext';
-import { WooOrder } from '../types';
-import { formatPrice, toPersianDigits, getOrderStatusTitle, formatPersianDate } from '../utils/helpers';
-import { Phone, Mail, MapPin, Send, CheckCircle2, PackageCheck } from 'lucide-react-native';
+import { useTheme } from '../context/ThemeContext';
+import { FONTS } from '../theme/theme';
+import { WooOrder, WooOrderNote } from '../types';
+import {
+  formatPrice,
+  toPersianDigits,
+  getOrderStatusTitle,
+  formatPersianDate,
+  formatWhatsAppUrl,
+  generateInvoiceHtml,
+  generateShippingLabelHtml,
+} from '../utils/helpers';
+import {
+  Phone,
+  MapPin,
+  Send,
+  FileText,
+  Tag,
+  Copy,
+  MessageCircle,
+  StickyNote,
+} from 'lucide-react-native';
 
 const STATUS_LIST = [
   { id: 'processing', title: 'در حال انجام' },
@@ -23,13 +46,17 @@ const STATUS_LIST = [
   { id: 'refunded', title: 'مسترد شده' },
 ];
 
-export const OrderDetailScreen = ({ route, navigation }: any) => {
+export const OrderDetailScreen = ({ route }: any) => {
   const { orderId } = route.params;
   const { activeStore, api } = useStore();
+  const { colors, isDark } = useTheme();
   const [order, setOrder] = useState<WooOrder | null>(null);
+  const [notes, setNotes] = useState<WooOrderNote[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
   const [noteText, setNoteText] = useState('');
+  const [isCustomerNote, setIsCustomerNote] = useState(false);
   const [isAddingNote, setIsAddingNote] = useState(false);
 
   useEffect(() => {
@@ -40,8 +67,12 @@ export const OrderDetailScreen = ({ route, navigation }: any) => {
     if (!api) return;
     try {
       setIsLoading(true);
-      const data = await api.getOrder(orderId);
-      setOrder(data);
+      const [orderData, notesData] = await Promise.all([
+        api.getOrder(orderId),
+        api.getOrderNotes(orderId).catch(() => []),
+      ]);
+      setOrder(orderData);
+      setNotes(notesData);
     } catch (e) {
       console.error('Error fetching order detail:', e);
       Alert.alert('خطا', 'عدم دریافت اطلاعات سفارش.');
@@ -68,9 +99,10 @@ export const OrderDetailScreen = ({ route, navigation }: any) => {
     if (!api || !order || !noteText.trim()) return;
     try {
       setIsAddingNote(true);
-      await api.addOrderNote(order.id, noteText.trim());
+      const newNote = await api.addOrderNote(order.id, noteText.trim(), isCustomerNote);
+      setNotes((prev) => [newNote, ...prev]);
       setNoteText('');
-      Alert.alert('موفقیت', 'یادداشت با موفقیت ثبت شد.');
+      Alert.alert('موفقیت', isCustomerNote ? 'یادداشت برای مشتری ارسال شد.' : 'یادداشت داخلی ثبت شد.');
     } catch (e) {
       Alert.alert('خطا', 'ثبت یادداشت با خطا مواجه شد.');
     } finally {
@@ -78,51 +110,130 @@ export const OrderDetailScreen = ({ route, navigation }: any) => {
     }
   };
 
-  const handleCall = (phone?: string) => {
-    if (phone) {
-      Linking.openURL('tel:' + phone);
+  const handlePrintPdf = async (type: 'invoice' | 'label') => {
+    if (!order || !activeStore) return;
+    try {
+      setIsPrinting(true);
+      const html =
+        type === 'invoice'
+          ? generateInvoiceHtml(order, activeStore.name, activeStore.currencySymbol)
+          : generateShippingLabelHtml(order, activeStore.name, activeStore.url);
+
+      const { uri } = await Print.printToFileAsync({ html });
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        await Sharing.shareAsync(uri, {
+          mimeType: 'application/pdf',
+          dialogTitle: type === 'invoice' ? 'اشتراک‌گذاری فاکتور رسمی' : 'چاپ برچسب پستی',
+          UTI: 'com.adobe.pdf',
+        });
+      } else {
+        await Print.printAsync({ html });
+      }
+    } catch (e) {
+      console.error('PDF Error:', e);
+      Alert.alert('خطا', 'امکان تولید یا اشتراک‌گذاری فایل PDF وجود ندارد.');
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+
+  const handleCopy = async (text: string, label: string) => {
+    await Clipboard.setStringAsync(text);
+    Alert.alert('کپی شد', `${label} در حافظه گوشی کپی شد.`);
+  };
+
+  const handleWhatsApp = () => {
+    if (!order?.billing?.phone) return;
+    const customerName = `${order.billing.first_name || ''} ${order.billing.last_name || ''}`.trim() || 'مشتری گرامی';
+    const statusTitle = getOrderStatusTitle(order.status, false).title;
+    const msg = `سلام ${customerName} عزیز،\nسفارش شماره #${toPersianDigits(order.number || order.id)} شما از فروشگاه ${activeStore?.name || ''} هم‌اکنون در وضعیت «${statusTitle}» قرار دارد.`;
+    const url = formatWhatsAppUrl(order.billing.phone, msg);
+    if (url) {
+      Linking.openURL(url).catch(() => Alert.alert('خطا', 'اپلیکیشن واتساپ یافت نشد.'));
     }
   };
 
   if (isLoading || !order) {
     return (
-      <View style={styles.centerContainer}>
-        <ActivityIndicator size="large" color="#2563eb" />
-        <Text style={styles.loadingText}>در حال دریافت جزئیات سفارش...</Text>
+      <View style={[styles.centerContainer, { backgroundColor: colors.bg }]}>
+        <ActivityIndicator size="large" color={colors.primary} />
+        <Text style={[styles.loadingText, { color: colors.textMuted }]}>در حال دریافت جزئیات سفارش...</Text>
       </View>
     );
   }
 
-  const statusInfo = getOrderStatusTitle(order.status);
+  const statusInfo = getOrderStatusTitle(order.status, isDark);
+  const fullAddress = [
+    order.shipping?.state || order.billing?.state,
+    order.shipping?.city || order.billing?.city,
+    order.shipping?.address_1 || order.billing?.address_1,
+  ]
+    .filter(Boolean)
+    .join('، ');
+  const postcode = order.shipping?.postcode || order.billing?.postcode;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.bg }]}
+      contentContainerStyle={styles.content}
+      showsVerticalScrollIndicator={false}
+    >
       {/* Header Info */}
-      <View style={styles.card}>
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
         <View style={styles.rowBetween}>
           <View style={[styles.statusBadge, { backgroundColor: statusInfo.bg }]}>
             <Text style={[styles.statusBadgeText, { color: statusInfo.color }]}>{statusInfo.title}</Text>
           </View>
-          <Text style={styles.orderNumber}>سفارش #{toPersianDigits(order.number || order.id)}</Text>
+          <Text style={[styles.orderNumber, { color: colors.text }]}>
+            سفارش #{toPersianDigits(order.number || order.id)}
+          </Text>
         </View>
-        <Text style={styles.dateText}>{formatPersianDate(order.date_created)}</Text>
-        <Text style={styles.paymentMethod}>روش پرداخت: {order.payment_method_title || 'پرداخت آنلاین'}</Text>
+        <Text style={[styles.dateText, { color: colors.textMuted }]}>{formatPersianDate(order.date_created)}</Text>
+        <Text style={[styles.paymentMethod, { color: colors.textSecondary }]}>
+          روش پرداخت: {order.payment_method_title || 'پرداخت آنلاین'}
+        </Text>
+
+        {/* PDF & Print Actions */}
+        <View style={styles.pdfActionsRow}>
+          <TouchableOpacity
+            style={[styles.pdfBtn, { backgroundColor: colors.primarySoft }]}
+            onPress={() => handlePrintPdf('invoice')}
+            disabled={isPrinting}
+          >
+            <FileText size={16} color={colors.primary} />
+            <Text style={[styles.pdfBtnText, { color: colors.primaryText }]}>فاکتور رسمی PDF</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.pdfBtn, { backgroundColor: colors.purpleSoft }]}
+            onPress={() => handlePrintPdf('label')}
+            disabled={isPrinting}
+          >
+            <Tag size={16} color={colors.purple} />
+            <Text style={[styles.pdfBtnText, { color: colors.purple }]}>برچسب پستی</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Change Status Action */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>تغییر وضعیت سفارش</Text>
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
+        <Text style={[styles.cardTitle, { color: colors.text }]}>تغییر سریع وضعیت سفارش</Text>
         <View style={styles.statusButtonsContainer}>
           {STATUS_LIST.map((s) => {
             const isCurrent = order.status.toLowerCase() === s.id;
             return (
               <TouchableOpacity
                 key={s.id}
-                style={[styles.statusBtn, isCurrent && styles.activeStatusBtn]}
+                style={[
+                  styles.statusBtn,
+                  { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                  isCurrent && { backgroundColor: colors.primary, borderColor: colors.primary },
+                ]}
                 onPress={() => handleChangeStatus(s.id)}
                 disabled={isUpdating || isCurrent}
               >
-                <Text style={[styles.statusBtnText, isCurrent && styles.activeStatusBtnText]}>
+                <Text style={[styles.statusBtnText, { color: isCurrent ? '#FFFFFF' : colors.textSecondary }]}>
                   {s.title}
                 </Text>
               </TouchableOpacity>
@@ -132,76 +243,133 @@ export const OrderDetailScreen = ({ route, navigation }: any) => {
       </View>
 
       {/* Items List */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>اقلام سفارش ({toPersianDigits(order.line_items?.length || 0)} مورد)</Text>
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
+        <Text style={[styles.cardTitle, { color: colors.text }]}>
+          اقلام سفارش ({toPersianDigits(order.line_items?.length || 0)} مورد)
+        </Text>
         {order.line_items?.map((item) => (
-          <View key={item.id} style={styles.itemRow}>
-            <Text style={styles.itemTotal}>{formatPrice(item.total, activeStore?.currencySymbol)}</Text>
+          <View key={item.id} style={[styles.itemRow, { borderBottomColor: colors.divider }]}>
+            <Text style={[styles.itemTotal, { color: colors.text }]}>
+              {formatPrice(item.total, activeStore?.currencySymbol)}
+            </Text>
             <View style={styles.itemInfo}>
-              <Text style={styles.itemName} numberOfLines={2}>
+              <Text style={[styles.itemName, { color: colors.text }]} numberOfLines={2}>
                 {item.name}
               </Text>
-              <Text style={styles.itemQuantity}>
+              <Text style={[styles.itemQuantity, { color: colors.textMuted }]}>
                 {toPersianDigits(item.quantity)} عدد × {formatPrice(item.price, activeStore?.currencySymbol)}
               </Text>
             </View>
           </View>
         ))}
 
-        <View style={styles.divider} />
+        <View style={[styles.divider, { backgroundColor: colors.divider }]} />
 
         <View style={styles.summaryRow}>
-          <Text style={styles.summaryValue}>{formatPrice(order.shipping_total, activeStore?.currencySymbol)}</Text>
-          <Text style={styles.summaryLabel}>هزینه ارسال:</Text>
+          <Text style={[styles.summaryValue, { color: colors.textSecondary }]}>
+            {formatPrice(order.shipping_total, activeStore?.currencySymbol)}
+          </Text>
+          <Text style={[styles.summaryLabel, { color: colors.textMuted }]}>هزینه ارسال:</Text>
         </View>
+        {Number(order.discount_total || 0) > 0 && (
+          <View style={styles.summaryRow}>
+            <Text style={[styles.summaryValue, { color: colors.danger }]}>
+              {formatPrice(order.discount_total, activeStore?.currencySymbol)}
+            </Text>
+            <Text style={[styles.summaryLabel, { color: colors.textMuted }]}>تخفیف اعمال‌شده:</Text>
+          </View>
+        )}
         <View style={styles.summaryRow}>
-          <Text style={styles.summaryValue}>{formatPrice(order.total_tax, activeStore?.currencySymbol)}</Text>
-          <Text style={styles.summaryLabel}>مالیات:</Text>
+          <Text style={[styles.summaryValue, { color: colors.textSecondary }]}>
+            {formatPrice(order.total_tax, activeStore?.currencySymbol)}
+          </Text>
+          <Text style={[styles.summaryLabel, { color: colors.textMuted }]}>مالیات:</Text>
         </View>
-        <View style={[styles.summaryRow, { marginTop: 6 }]}>
-          <Text style={styles.totalValue}>{formatPrice(order.total, activeStore?.currencySymbol)}</Text>
-          <Text style={styles.totalLabel}>مبلغ نهایی کل:</Text>
+        <View style={[styles.summaryRow, { marginTop: 8 }]}>
+          <Text style={[styles.totalValue, { color: colors.success }]}>
+            {formatPrice(order.total, activeStore?.currencySymbol)}
+          </Text>
+          <Text style={[styles.totalLabel, { color: colors.text }]}>مبلغ نهایی کل:</Text>
         </View>
       </View>
 
       {/* Customer / Shipping Info */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>مشخصات گیرنده و آدرس</Text>
-        <Text style={styles.customerName}>
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
+        <Text style={[styles.cardTitle, { color: colors.text }]}>مشخصات گیرنده و ارسال</Text>
+        <Text style={[styles.customerName, { color: colors.text }]}>
           {order.billing?.first_name} {order.billing?.last_name}
         </Text>
 
         {order.billing?.phone ? (
-          <TouchableOpacity style={styles.actionRow} onPress={() => handleCall(order.billing?.phone)}>
-            <Phone size={16} color="#2563eb" />
-            <Text style={styles.actionText}>{toPersianDigits(order.billing.phone)} (تماس)</Text>
-          </TouchableOpacity>
+          <View style={styles.contactButtonsRow}>
+            <TouchableOpacity
+              style={[styles.contactActionBtn, { backgroundColor: colors.primarySoft }]}
+              onPress={() => Linking.openURL('tel:' + order.billing.phone)}
+            >
+              <Phone size={15} color={colors.primary} />
+              <Text style={[styles.contactActionText, { color: colors.primaryText }]}>تماس</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.contactActionBtn, { backgroundColor: colors.successSoft }]}
+              onPress={handleWhatsApp}
+            >
+              <MessageCircle size={15} color={colors.success} />
+              <Text style={[styles.contactActionText, { color: colors.success }]}>واتساپ</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.contactActionBtn, { backgroundColor: colors.surfaceAlt }]}
+              onPress={() => handleCopy(order.billing.phone, 'شماره تماس')}
+            >
+              <Copy size={15} color={colors.textSecondary} />
+              <Text style={[styles.contactActionText, { color: colors.textSecondary }]}>کپی شماره</Text>
+            </TouchableOpacity>
+          </View>
         ) : null}
 
-        <View style={styles.addressContainer}>
-          <MapPin size={16} color="#64748b" style={{ marginTop: 2, marginLeft: 6 }} />
-          <Text style={styles.addressText}>
-            {order.shipping?.state || order.billing?.state}، {order.shipping?.city || order.billing?.city}،{' '}
-            {order.shipping?.address_1 || order.billing?.address_1 || 'آدرسی ثبت نشده است'}
+        <TouchableOpacity
+          style={[styles.addressContainer, { backgroundColor: colors.surfaceAlt }]}
+          onPress={() => handleCopy(`${fullAddress}${postcode ? '\nکد پستی: ' + postcode : ''}`, 'نشانی کامل')}
+          activeOpacity={0.75}
+        >
+          <Copy size={14} color={colors.textMuted} style={{ marginTop: 3, marginRight: 6 }} />
+          <Text style={[styles.addressText, { color: colors.textSecondary }]}>
+            {fullAddress || 'آدرسی ثبت نشده است'}
+            {postcode ? `\nکد پستی: ${toPersianDigits(postcode)}` : ''}
           </Text>
-        </View>
+          <MapPin size={16} color={colors.primary} style={{ marginTop: 2, marginLeft: 8 }} />
+        </TouchableOpacity>
       </View>
 
-      {/* Add Order Note */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>ثبت یادداشت برای سفارش</Text>
+      {/* Add Order Note + History */}
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
+        <Text style={[styles.cardTitle, { color: colors.text }]}>یادداشت‌های سفارش</Text>
         <TextInput
-          style={styles.noteInput}
-          placeholder="متن یادداشت ادمین..."
-          placeholderTextColor="#94a3b8"
+          style={[styles.noteInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
+          placeholder="متن یادداشت..."
+          placeholderTextColor={colors.textMuted}
           value={noteText}
           onChangeText={setNoteText}
           multiline
           numberOfLines={3}
           textAlign="right"
         />
+
+        <View style={styles.noteSwitchRow}>
+          <Switch
+            value={isCustomerNote}
+            onValueChange={setIsCustomerNote}
+            trackColor={{ false: colors.inputBorder, true: colors.primary }}
+            thumbColor="#FFFFFF"
+          />
+          <Text style={[styles.noteSwitchLabel, { color: colors.textSecondary }]}>
+            ارسال ایمیل/اطلاع‌رسانی به مشتری
+          </Text>
+        </View>
+
         <TouchableOpacity
-          style={styles.addNoteBtn}
+          style={[styles.addNoteBtn, { backgroundColor: colors.primary }]}
           onPress={handleAddNote}
           disabled={isAddingNote || !noteText.trim()}
         >
@@ -214,6 +382,36 @@ export const OrderDetailScreen = ({ route, navigation }: any) => {
             </>
           )}
         </TouchableOpacity>
+
+        {notes.length > 0 && (
+          <View style={{ marginTop: 14, gap: 8 }}>
+            {notes.slice(0, 8).map((n) => (
+              <View
+                key={n.id}
+                style={[
+                  styles.noteItem,
+                  {
+                    backgroundColor: n.customer_note ? colors.primarySoft : colors.surfaceAlt,
+                    borderColor: colors.cardBorder,
+                  },
+                ]}
+              >
+                <View style={styles.noteItemHeader}>
+                  <Text style={[styles.noteDate, { color: colors.textMuted }]}>
+                    {formatPersianDate(n.date_created)}
+                  </Text>
+                  <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 4 }}>
+                    <StickyNote size={12} color={n.customer_note ? colors.primary : colors.textMuted} />
+                    <Text style={[styles.noteType, { color: n.customer_note ? colors.primaryText : colors.textMuted }]}>
+                      {n.customer_note ? 'یادداشت برای مشتری' : 'یادداشت داخلی'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.noteBody, { color: colors.textSecondary }]}>{n.note}</Text>
+              </View>
+            ))}
+          </View>
+        )}
       </View>
     </ScrollView>
   );
@@ -222,7 +420,6 @@ export const OrderDetailScreen = ({ route, navigation }: any) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc',
   },
   content: {
     padding: 16,
@@ -234,17 +431,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loadingText: {
+    ...FONTS.medium,
     marginTop: 12,
-    color: '#64748b',
-    fontSize: 14,
+    fontSize: 13,
   },
   card: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 16,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#f1f5f9',
   },
   rowBetween: {
     flexDirection: 'row',
@@ -252,9 +447,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   orderNumber: {
+    ...FONTS.extrabold,
     fontSize: 16,
-    fontWeight: '800',
-    color: '#0f172a',
   },
   statusBadge: {
     paddingHorizontal: 10,
@@ -262,26 +456,42 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   statusBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
+    ...FONTS.bold,
+    fontSize: 11,
   },
   dateText: {
+    ...FONTS.regular,
     fontSize: 12,
-    color: '#64748b',
     textAlign: 'right',
     marginTop: 6,
   },
   paymentMethod: {
+    ...FONTS.medium,
     fontSize: 12,
-    color: '#334155',
     textAlign: 'right',
     marginTop: 4,
-    fontWeight: '500',
+  },
+  pdfActionsRow: {
+    flexDirection: 'row-reverse',
+    gap: 10,
+    marginTop: 14,
+  },
+  pdfBtn: {
+    flex: 1,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  pdfBtnText: {
+    ...FONTS.bold,
+    fontSize: 12,
   },
   cardTitle: {
+    ...FONTS.bold,
     fontSize: 14,
-    fontWeight: '700',
-    color: '#1e293b',
     textAlign: 'right',
     marginBottom: 12,
   },
@@ -294,21 +504,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
-    backgroundColor: '#f1f5f9',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  activeStatusBtn: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
   },
   statusBtnText: {
+    ...FONTS.semibold,
     fontSize: 12,
-    color: '#475569',
-    fontWeight: '600',
-  },
-  activeStatusBtnText: {
-    color: '#ffffff',
   },
   itemRow: {
     flexDirection: 'row',
@@ -316,7 +516,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: '#f8fafc',
   },
   itemInfo: {
     flex: 1,
@@ -324,24 +523,21 @@ const styles = StyleSheet.create({
     marginLeft: 10,
   },
   itemName: {
+    ...FONTS.semibold,
     fontSize: 13,
-    fontWeight: '600',
-    color: '#1e293b',
     textAlign: 'right',
   },
   itemQuantity: {
-    fontSize: 12,
-    color: '#64748b',
+    ...FONTS.regular,
+    fontSize: 11,
     marginTop: 2,
   },
   itemTotal: {
+    ...FONTS.bold,
     fontSize: 13,
-    fontWeight: '700',
-    color: '#0f172a',
   },
   divider: {
     height: 1,
-    backgroundColor: '#f1f5f9',
     marginVertical: 10,
   },
   summaryRow: {
@@ -350,78 +546,112 @@ const styles = StyleSheet.create({
     marginVertical: 2,
   },
   summaryLabel: {
+    ...FONTS.regular,
     fontSize: 12,
-    color: '#64748b',
   },
   summaryValue: {
+    ...FONTS.semibold,
     fontSize: 12,
-    fontWeight: '600',
-    color: '#334155',
   },
   totalLabel: {
+    ...FONTS.bold,
     fontSize: 14,
-    fontWeight: '700',
-    color: '#0f172a',
   },
   totalValue: {
+    ...FONTS.extrabold,
     fontSize: 16,
-    fontWeight: '800',
-    color: '#16a34a',
   },
   customerName: {
+    ...FONTS.bold,
     fontSize: 14,
-    fontWeight: '700',
-    color: '#0f172a',
     textAlign: 'right',
-    marginBottom: 8,
+    marginBottom: 10,
   },
-  actionRow: {
+  contactButtonsRow: {
+    flexDirection: 'row-reverse',
+    gap: 8,
+    marginBottom: 10,
+  },
+  contactActionBtn: {
+    flex: 1,
     flexDirection: 'row-reverse',
     alignItems: 'center',
-    marginVertical: 4,
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 9,
+    borderRadius: 10,
   },
-  actionText: {
-    fontSize: 13,
-    color: '#2563eb',
-    marginRight: 6,
-    fontWeight: '600',
+  contactActionText: {
+    ...FONTS.bold,
+    fontSize: 11,
   },
   addressContainer: {
     flexDirection: 'row-reverse',
     alignItems: 'flex-start',
-    marginTop: 8,
-    backgroundColor: '#f8fafc',
-    padding: 10,
-    borderRadius: 8,
+    padding: 12,
+    borderRadius: 12,
   },
   addressText: {
+    ...FONTS.regular,
     flex: 1,
     fontSize: 12,
-    color: '#475569',
-    lineHeight: 18,
+    lineHeight: 20,
     textAlign: 'right',
   },
   noteInput: {
-    backgroundColor: '#f8fafc',
+    ...FONTS.regular,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 10,
-    padding: 10,
+    borderRadius: 12,
+    padding: 12,
     fontSize: 13,
-    color: '#0f172a',
     marginBottom: 10,
+    minHeight: 72,
+  },
+  noteSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  noteSwitchLabel: {
+    ...FONTS.medium,
+    fontSize: 12,
   },
   addNoteBtn: {
-    backgroundColor: '#2563eb',
     flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
-    borderRadius: 10,
+    paddingVertical: 11,
+    borderRadius: 12,
   },
   addNoteBtnText: {
+    ...FONTS.bold,
     color: '#fff',
     fontSize: 13,
-    fontWeight: '700',
+  },
+  noteItem: {
+    borderRadius: 12,
+    padding: 10,
+    borderWidth: 1,
+  },
+  noteItemHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  noteType: {
+    ...FONTS.bold,
+    fontSize: 10,
+  },
+  noteDate: {
+    ...FONTS.regular,
+    fontSize: 10,
+  },
+  noteBody: {
+    ...FONTS.regular,
+    fontSize: 12,
+    textAlign: 'right',
+    lineHeight: 19,
   },
 });

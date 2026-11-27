@@ -1,7 +1,9 @@
 ﻿import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { useStore } from '../context/StoreContext';
-import { Store, ChevronDown } from 'lucide-react-native';
+import { useTheme } from '../context/ThemeContext';
+import { FONTS } from '../theme/theme';
+import { Store, ChevronDown, Moon, Sun } from 'lucide-react-native';
 
 interface Props {
   onOpenStoreModal: () => void;
@@ -9,20 +11,33 @@ interface Props {
 
 export const StoreHeader: React.FC<Props> = ({ onOpenStoreModal }) => {
   const { activeStore } = useStore();
+  const { colors, isDark, toggleTheme } = useTheme();
 
   return (
-    <View style={styles.header}>
-      <TouchableOpacity style={styles.storeSelector} onPress={onOpenStoreModal} activeOpacity={0.7}>
-        <View style={styles.iconContainer}>
-          <Store size={18} color="#2563eb" />
+    <View style={[styles.header, { backgroundColor: colors.headerBg, borderBottomColor: colors.divider }]}>
+      <TouchableOpacity
+        style={[styles.themeBtn, { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder }]}
+        onPress={toggleTheme}
+        activeOpacity={0.7}
+      >
+        {isDark ? <Sun size={18} color="#FBBF24" /> : <Moon size={18} color="#475569" />}
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[styles.storeSelector, { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder }]}
+        onPress={onOpenStoreModal}
+        activeOpacity={0.7}
+      >
+        <View style={[styles.iconContainer, { backgroundColor: colors.primarySoft }]}>
+          <Store size={18} color={colors.primary} />
         </View>
         <View style={styles.storeInfo}>
-          <Text style={styles.storeLabel}>فروشگاه فعال</Text>
-          <Text style={styles.storeName} numberOfLines={1}>
+          <Text style={[styles.storeLabel, { color: colors.textMuted }]}>فروشگاه فعال</Text>
+          <Text style={[styles.storeName, { color: colors.text }]} numberOfLines={1}>
             {activeStore ? activeStore.name : 'فروشگاهی انتخاب نشده'}
           </Text>
         </View>
-        <ChevronDown size={18} color="#64748b" style={styles.chevron} />
+        <ChevronDown size={18} color={colors.textMuted} style={styles.chevron} />
       </TouchableOpacity>
     </View>
   );
@@ -30,27 +45,34 @@ export const StoreHeader: React.FC<Props> = ({ onOpenStoreModal }) => {
 
 const styles = StyleSheet.create({
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 10,
-    backgroundColor: '#ffffff',
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
+    gap: 10,
+  },
+  themeBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 13,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   storeSelector: {
+    flex: 1,
     flexDirection: 'row-reverse',
     alignItems: 'center',
-    backgroundColor: '#f8fafc',
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
+    paddingVertical: 7,
+    borderRadius: 13,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
   },
   iconContainer: {
     width: 34,
     height: 34,
-    borderRadius: 8,
-    backgroundColor: '#eff6ff',
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 10,
@@ -60,15 +82,13 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   storeLabel: {
-    fontSize: 11,
-    color: '#94a3b8',
-    fontFamily: 'System',
+    ...FONTS.regular,
+    fontSize: 10,
     textAlign: 'right',
   },
   storeName: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0f172a',
+    ...FONTS.bold,
+    fontSize: 13,
     textAlign: 'right',
   },
   chevron: {

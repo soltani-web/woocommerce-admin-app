@@ -11,10 +11,13 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  ScrollView,
 } from 'react-native';
 import { useStore } from '../context/StoreContext';
+import { useTheme } from '../context/ThemeContext';
+import { FONTS } from '../theme/theme';
 import { StoreConfig } from '../types';
-import { Plus, Check, Trash2, X, Globe, Key, ShieldCheck } from 'lucide-react-native';
+import { Plus, Check, Trash2, X, Globe, ShieldCheck } from 'lucide-react-native';
 import { WooCommerceService } from '../services/api';
 
 interface Props {
@@ -24,6 +27,7 @@ interface Props {
 
 export const StoreModal: React.FC<Props> = ({ visible, onClose }) => {
   const { stores, activeStore, selectStore, addStore, removeStore } = useStore();
+  const { colors } = useTheme();
   const [isAdding, setIsAdding] = useState(false);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -55,20 +59,26 @@ export const StoreModal: React.FC<Props> = ({ visible, onClose }) => {
     setIsTesting(false);
 
     if (testResult.success) {
-      await addStore(tempStore);
+      await addStore({
+        name: tempStore.name,
+        url: tempStore.url,
+        consumerKey: tempStore.consumerKey,
+        consumerSecret: tempStore.consumerSecret,
+        currencySymbol: tempStore.currencySymbol,
+      });
       setName('');
       setUrl('');
       setConsumerKey('');
       setConsumerSecret('');
       setIsAdding(false);
-      Alert.alert('موفقیت', 'فروشگاه جدید با موفقیت متصل و اضافه شد.');
+      Alert.alert('موفقیت', 'فروشگاه جدید با موفقیت متصل و به صورت رمزنگاری‌شده ذخیره شد.');
     } else {
       Alert.alert('خطا در اتصال', testResult.message);
     }
   };
 
   const handleDelete = (id: string, storeName: string) => {
-    Alert.alert('حذف فروشگاه', 'آیا از حذف فروشگاه "' + storeName + '" مطمئن هستید؟', [
+    Alert.alert('حذف فروشگاه', `آیا از حذف فروشگاه «${storeName}» مطمئن هستید؟`, [
       { text: 'انصراف', style: 'cancel' },
       { text: 'حذف', style: 'destructive', onPress: () => removeStore(id) },
     ]);
@@ -76,65 +86,77 @@ export const StoreModal: React.FC<Props> = ({ visible, onClose }) => {
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.overlay}>
-        <View style={styles.container}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={[styles.overlay, { backgroundColor: colors.modalOverlay }]}
+      >
+        <View style={[styles.container, { backgroundColor: colors.card }]}>
           {/* Header */}
-          <View style={styles.header}>
+          <View style={[styles.header, { borderBottomColor: colors.divider }]}>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-              <X size={20} color="#64748b" />
+              <X size={20} color={colors.textMuted} />
             </TouchableOpacity>
-            <Text style={styles.title}>{isAdding ? 'افزودن فروشگاه جدید' : 'مدیریت و انتخاب فروشگاه'}</Text>
+            <Text style={[styles.title, { color: colors.text }]}>
+              {isAdding ? 'افزودن فروشگاه جدید' : 'مدیریت و انتخاب فروشگاه'}
+            </Text>
           </View>
 
           {isAdding ? (
-            <View style={styles.formContainer}>
-              <Text style={styles.inputLabel}>نام فروشگاه (دلخواه)</Text>
+            <ScrollView style={styles.formContainer} showsVerticalScrollIndicator={false}>
+              <View style={[styles.securityNote, { backgroundColor: colors.successSoft }]}>
+                <Text style={[styles.securityNoteText, { color: colors.success }]}>
+                  کلیدهای دسترسی شما در حافظه امن رمزنگاری‌شده دستگاه ذخیره می‌شوند.
+                </Text>
+                <ShieldCheck size={16} color={colors.success} style={{ marginLeft: 6 }} />
+              </View>
+
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>نام فروشگاه (دلخواه)</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="مثلاً: فروشگاه دیجی‌استایل"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 value={name}
                 onChangeText={setName}
                 textAlign="right"
               />
 
-              <Text style={styles.inputLabel}>آدرس سایت (URL)</Text>
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>آدرس سایت (URL)</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="https://myshop.com"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 value={url}
                 onChangeText={setUrl}
                 autoCapitalize="none"
                 keyboardType="url"
               />
 
-              <Text style={styles.inputLabel}>Consumer Key (کلید مصرف‌کننده)</Text>
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Consumer Key (کلید مصرف‌کننده)</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="ck_xxxxxxxxxxxxxxxxxxxxxxxx"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 value={consumerKey}
                 onChangeText={setConsumerKey}
                 autoCapitalize="none"
               />
 
-              <Text style={styles.inputLabel}>Consumer Secret (رمز مصرف‌کننده)</Text>
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Consumer Secret (رمز مصرف‌کننده)</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="cs_xxxxxxxxxxxxxxxxxxxxxxxx"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 value={consumerSecret}
                 onChangeText={setConsumerSecret}
                 autoCapitalize="none"
                 secureTextEntry
               />
 
-              <Text style={styles.inputLabel}>واحد پول</Text>
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>واحد پول</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="تومان"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 value={currencySymbol}
                 onChangeText={setCurrencySymbol}
                 textAlign="right"
@@ -142,25 +164,25 @@ export const StoreModal: React.FC<Props> = ({ visible, onClose }) => {
 
               <View style={styles.formActions}>
                 <TouchableOpacity
-                  style={[styles.btn, styles.submitBtn]}
+                  style={[styles.btn, { backgroundColor: colors.success }]}
                   onPress={handleAddStore}
                   disabled={isTesting}
                 >
                   {isTesting ? (
                     <ActivityIndicator color="#fff" />
                   ) : (
-                    <Text style={styles.submitBtnText}>تست اتصال و ذخیره</Text>
+                    <Text style={styles.submitBtnText}>تست اتصال و ذخیره امن</Text>
                   )}
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={[styles.btn, styles.cancelBtn]}
+                  style={[styles.btn, { backgroundColor: colors.surfaceAlt }]}
                   onPress={() => setIsAdding(false)}
                 >
-                  <Text style={styles.cancelBtnText}>بازگشت به لیست</Text>
+                  <Text style={[styles.cancelBtnText, { color: colors.textSecondary }]}>بازگشت به لیست</Text>
                 </TouchableOpacity>
               </View>
-            </View>
+            </ScrollView>
           ) : (
             <View style={{ flex: 1 }}>
               <FlatList
@@ -169,45 +191,48 @@ export const StoreModal: React.FC<Props> = ({ visible, onClose }) => {
                 contentContainerStyle={{ padding: 16 }}
                 ListEmptyComponent={
                   <View style={styles.emptyContainer}>
-                    <Globe size={48} color="#cbd5e1" />
-                    <Text style={styles.emptyText}>هیچ فروشگاهی ثبت نشده است.</Text>
-                    <Text style={styles.emptySubText}>برای شروع روی دکمه افزودن فروشگاه بزنید.</Text>
+                    <Globe size={48} color={colors.textMuted} />
+                    <Text style={[styles.emptyText, { color: colors.textSecondary }]}>هیچ فروشگاهی ثبت نشده است.</Text>
+                    <Text style={[styles.emptySubText, { color: colors.textMuted }]}>
+                      برای شروع روی دکمه افزودن فروشگاه بزنید.
+                    </Text>
                   </View>
                 }
                 renderItem={({ item }) => {
                   const isSelected = activeStore?.id === item.id;
                   return (
                     <TouchableOpacity
-                      style={[styles.storeItem, isSelected && styles.selectedStoreItem]}
+                      style={[
+                        styles.storeItem,
+                        { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                        isSelected && { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+                      ]}
                       onPress={() => {
                         selectStore(item.id);
                         onClose();
                       }}
                     >
-                      <TouchableOpacity
-                        onPress={() => handleDelete(item.id, item.name)}
-                        style={styles.deleteBtn}
-                      >
-                        <Trash2 size={18} color="#ef4444" />
+                      <TouchableOpacity onPress={() => handleDelete(item.id, item.name)} style={styles.deleteBtn}>
+                        <Trash2 size={18} color={colors.danger} />
                       </TouchableOpacity>
 
                       <View style={styles.storeDetails}>
                         <View style={{ flexDirection: 'row-reverse', alignItems: 'center' }}>
-                          <Text style={styles.storeItemName}>{item.name}</Text>
+                          <Text style={[styles.storeItemName, { color: colors.text }]}>{item.name}</Text>
                           {isSelected && (
-                            <View style={styles.activeBadge}>
+                            <View style={[styles.activeBadge, { backgroundColor: colors.primary }]}>
                               <Text style={styles.activeBadgeText}>فعال</Text>
                             </View>
                           )}
                         </View>
-                        <Text style={styles.storeItemUrl} numberOfLines={1}>
+                        <Text style={[styles.storeItemUrl, { color: colors.textMuted }]} numberOfLines={1}>
                           {item.url}
                         </Text>
                       </View>
 
                       {isSelected && (
                         <View style={styles.checkIcon}>
-                          <Check size={18} color="#2563eb" />
+                          <Check size={18} color={colors.primary} />
                         </View>
                       )}
                     </TouchableOpacity>
@@ -215,9 +240,9 @@ export const StoreModal: React.FC<Props> = ({ visible, onClose }) => {
                 }}
               />
 
-              <View style={styles.footer}>
+              <View style={[styles.footer, { borderTopColor: colors.divider }]}>
                 <TouchableOpacity
-                  style={styles.addStoreBtn}
+                  style={[styles.addStoreBtn, { backgroundColor: colors.primary }]}
                   onPress={() => setIsAdding(true)}
                 >
                   <Plus size={20} color="#fff" style={{ marginLeft: 8 }} />
@@ -235,15 +260,13 @@ export const StoreModal: React.FC<Props> = ({ visible, onClose }) => {
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'flex-end',
   },
   container: {
-    backgroundColor: '#ffffff',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
     maxHeight: '90%',
-    minHeight: '50%',
+    minHeight: '55%',
   },
   header: {
     flexDirection: 'row',
@@ -251,30 +274,36 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     padding: 18,
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
   },
   title: {
+    ...FONTS.bold,
     fontSize: 16,
-    fontWeight: '700',
-    color: '#0f172a',
     textAlign: 'right',
   },
   closeBtn: {
     padding: 4,
   },
+  securityNote: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 10,
+    borderRadius: 12,
+    marginBottom: 14,
+  },
+  securityNoteText: {
+    ...FONTS.medium,
+    fontSize: 11,
+    flex: 1,
+    textAlign: 'right',
+  },
   storeItem: {
     flexDirection: 'row',
     alignItems: 'center',
     padding: 14,
-    borderRadius: 14,
-    backgroundColor: '#f8fafc',
+    borderRadius: 16,
     marginBottom: 10,
     borderWidth: 1.5,
-    borderColor: '#e2e8f0',
-  },
-  selectedStoreItem: {
-    borderColor: '#2563eb',
-    backgroundColor: '#eff6ff',
   },
   storeDetails: {
     flex: 1,
@@ -282,26 +311,24 @@ const styles = StyleSheet.create({
     marginRight: 12,
   },
   storeItemName: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#1e293b',
+    ...FONTS.bold,
+    fontSize: 14,
   },
   storeItemUrl: {
-    fontSize: 12,
-    color: '#64748b',
+    ...FONTS.regular,
+    fontSize: 11,
     marginTop: 3,
   },
   activeBadge: {
-    backgroundColor: '#dbeafe',
     paddingHorizontal: 8,
     paddingVertical: 2,
-    borderRadius: 10,
+    borderRadius: 8,
     marginRight: 8,
   },
   activeBadgeText: {
-    fontSize: 11,
-    color: '#1d4ed8',
-    fontWeight: '600',
+    ...FONTS.bold,
+    fontSize: 10,
+    color: '#ffffff',
   },
   checkIcon: {
     marginLeft: 6,
@@ -312,10 +339,8 @@ const styles = StyleSheet.create({
   footer: {
     padding: 16,
     borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
   },
   addStoreBtn: {
-    backgroundColor: '#2563eb',
     flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'center',
@@ -323,9 +348,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   addStoreBtnText: {
+    ...FONTS.bold,
     color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 14,
   },
   emptyContainer: {
     alignItems: 'center',
@@ -333,39 +358,36 @@ const styles = StyleSheet.create({
     paddingVertical: 40,
   },
   emptyText: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#475569',
+    ...FONTS.bold,
+    fontSize: 15,
     marginTop: 12,
   },
   emptySubText: {
-    fontSize: 13,
-    color: '#94a3b8',
+    ...FONTS.regular,
+    fontSize: 12,
     marginTop: 4,
   },
   formContainer: {
     padding: 20,
   },
   inputLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#334155',
+    ...FONTS.semibold,
+    fontSize: 12,
     marginBottom: 6,
     textAlign: 'right',
   },
   input: {
-    backgroundColor: '#f8fafc',
+    ...FONTS.regular,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 14,
+    paddingVertical: 11,
+    fontSize: 13,
     marginBottom: 14,
-    color: '#0f172a',
   },
   formActions: {
-    marginTop: 10,
+    marginTop: 6,
+    marginBottom: 24,
   },
   btn: {
     paddingVertical: 13,
@@ -373,20 +395,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 10,
   },
-  submitBtn: {
-    backgroundColor: '#16a34a',
-  },
   submitBtnText: {
+    ...FONTS.bold,
     color: '#fff',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  cancelBtn: {
-    backgroundColor: '#f1f5f9',
+    fontSize: 14,
   },
   cancelBtnText: {
-    color: '#475569',
-    fontSize: 14,
-    fontWeight: '600',
+    ...FONTS.semibold,
+    fontSize: 13,
   },
 });

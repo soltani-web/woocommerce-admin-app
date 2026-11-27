@@ -45,6 +45,7 @@ export interface WooOrder {
   currency_symbol: string;
   date_created: string;
   total: string;
+  discount_total?: string;
   total_tax: string;
   shipping_total: string;
   payment_method_title: string;
@@ -56,6 +57,7 @@ export interface WooOrder {
     city: string;
     state: string;
     address_1: string;
+    postcode?: string;
   };
   shipping: {
     first_name: string;
@@ -64,6 +66,7 @@ export interface WooOrder {
     city: string;
     state: string;
     address_1: string;
+    postcode?: string;
   };
   line_items: {
     id: number;
@@ -74,9 +77,18 @@ export interface WooOrder {
     subtotal: string;
     total: string;
     price: number;
+    sku?: string;
     image?: { id: number; src: string };
   }[];
   customer_note?: string;
+}
+
+export interface WooOrderNote {
+  id: number;
+  author: string;
+  date_created: string;
+  note: string;
+  customer_note: boolean;
 }
 
 export interface WooCustomer {
@@ -91,17 +103,53 @@ export interface WooCustomer {
   billing: {
     phone: string;
     city: string;
+    state?: string;
     address_1: string;
   };
+}
+
+export interface WooCoupon {
+  id: number;
+  code: string;
+  amount: string;
+  discount_type: 'percent' | 'fixed_cart' | 'fixed_product';
+  description: string;
+  date_expires: string | null;
+  usage_count: number;
+  usage_limit: number | null;
+  minimum_amount: string;
+}
+
+export interface WooReview {
+  id: number;
+  date_created: string;
+  product_id: number;
+  product_name?: string;
+  status: 'approved' | 'hold' | 'spam' | 'unspam' | 'trash' | 'untrash';
+  reviewer: string;
+  reviewer_email: string;
+  review: string;
+  rating: number;
+}
+
+export type SalesPeriod = 'today' | 'week' | 'month' | 'year';
+
+export interface SalesChartPoint {
+  dateKey: string;
+  label: string;
+  sales: number;
+  orders: number;
 }
 
 export interface DashboardStats {
   totalSales: string;
   netSales: string;
+  averageSales: string;
   ordersCount: number;
   itemsSold: number;
   pendingOrdersCount: number;
   processingOrdersCount: number;
   lowStockCount: number;
   currencySymbol: string;
+  chartPoints: SalesChartPoint[];
 }

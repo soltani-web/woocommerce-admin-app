@@ -1,5 +1,7 @@
-﻿import React, { createContext, useContext, useState, useEffect } from 'react';
+﻿import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import { StoreConfig } from '../types';
 import { WooCommerceService } from '../services/api';
 
@@ -10,24 +12,77 @@ interface StoreContextType {
   isLoadingStores: boolean;
   addStore: (store: Omit<StoreConfig, 'id' | 'createdAt'>) => Promise<boolean>;
   removeStore: (id: string) => Promise<void>;
-  selectStore: (id: string) => void;
+  selectStore: (id: string) => Promise<void>;
   updateStore: (store: StoreConfig) => Promise<void>;
+}
+
+interface StoreMetadata {
+  id: string;
+  name: string;
+  url: string;
+  currencySymbol?: string;
+  createdAt: number;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
 
 const STORAGE_KEY_STORES = '@woo_admin_stores';
 const STORAGE_KEY_ACTIVE = '@woo_admin_active_store_id';
+const SECURE_SECRET_PREFIX = 'woo_store_secret_';
+
+async function saveStoreSecret(id: string, consumerKey: string, consumerSecret: string): Promise<void> {
+  const payload = JSON.stringify({ consumerKey, consumerSecret });
+  if (Platform.OS === 'web') {
+    await AsyncStorage.setItem(SECURE_SECRET_PREFIX + id, payload);
+  } else {
+    await SecureStore.setItemAsync(SECURE_SECRET_PREFIX + id, payload);
+  }
+}
+
+async function readStoreSecret(id: string): Promise<{ consumerKey: string; consumerSecret: string } | null> {
+  try {
+    const raw =
+      Platform.OS === 'web'
+        ? await AsyncStorage.getItem(SECURE_SECRET_PREFIX + id)
+        : await SecureStore.getItemAsync(SECURE_SECRET_PREFIX + id);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {
+    console.error('Error reading secure store secret:', e);
+  }
+  return null;
+}
+
+async function deleteStoreSecret(id: string): Promise<void> {
+  try {
+    if (Platform.OS === 'web') {
+      await AsyncStorage.removeItem(SECURE_SECRET_PREFIX + id);
+    } else {
+      await SecureStore.deleteItemAsync(SECURE_SECRET_PREFIX + id);
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [stores, setStores] = useState<StoreConfig[]>([]);
   const [activeStore, setActiveStore] = useState<StoreConfig | null>(null);
   const [isLoadingStores, setIsLoadingStores] = useState(true);
 
-  // بارگذاری لیست فروشگاه‌ها از حافظه
   useEffect(() => {
     loadStores();
   }, []);
+
+  const persistMetadataList = async (list: StoreConfig[]) => {
+    const metadata: StoreMetadata[] = list.map((s) => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+      currencySymbol: s.currencySymbol,
+      createdAt: s.createdAt,
+    }));
+    await AsyncStorage.setItem(STORAGE_KEY_STORES, JSON.stringify(metadata));
+  };
 
   const loadStores = async () => {
     try {
@@ -36,11 +91,35 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const activeId = await AsyncStorage.getItem(STORAGE_KEY_ACTIVE);
 
       if (savedStores) {
-        const parsed: StoreConfig[] = JSON.parse(savedStores);
-        setStores(parsed);
+        const parsed: any[] = JSON.parse(savedStores);
+        const hydrated: StoreConfig[] = [];
+        let needsMigration = false;
 
-        if (parsed.length > 0) {
-          const current = parsed.find((s) => s.id === activeId) || parsed[0];
+        for (const item of parsed) {
+          // پشتیبانی و انتقال خودکار داده‌های قدیمی از AsyncStorage به SecureStore
+          if (item.consumerKey && item.consumerSecret) {
+            await saveStoreSecret(item.id, item.consumerKey, item.consumerSecret);
+            needsMigration = true;
+            hydrated.push(item as StoreConfig);
+          } else {
+            const secret = await readStoreSecret(item.id);
+            if (secret) {
+              hydrated.push({
+                ...item,
+                consumerKey: secret.consumerKey,
+                consumerSecret: secret.consumerSecret,
+              });
+            }
+          }
+        }
+
+        if (needsMigration) {
+          await persistMetadataList(hydrated);
+        }
+
+        setStores(hydrated);
+        if (hydrated.length > 0) {
+          const current = hydrated.find((s) => s.id === activeId) || hydrated[0];
           setActiveStore(current);
         }
       }
@@ -59,14 +138,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         createdAt: Date.now(),
       };
 
-      const testService = new WooCommerceService(newStore);
-      const test = await testService.testConnection();
+      await saveStoreSecret(newStore.id, newStore.consumerKey, newStore.consumerSecret);
 
       const updatedStores = [...stores, newStore];
       setStores(updatedStores);
-      await AsyncStorage.setItem(STORAGE_KEY_STORES, JSON.stringify(updatedStores));
+      await persistMetadataList(updatedStores);
 
-      // انتخاب به عنوان فروشگاه فعال در صورت تمایل
       setActiveStore(newStore);
       await AsyncStorage.setItem(STORAGE_KEY_ACTIVE, newStore.id);
 
@@ -80,7 +157,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const removeStore = async (id: string) => {
     const updated = stores.filter((s) => s.id !== id);
     setStores(updated);
-    await AsyncStorage.setItem(STORAGE_KEY_STORES, JSON.stringify(updated));
+    await persistMetadataList(updated);
+    await deleteStoreSecret(id);
 
     if (activeStore?.id === id) {
       const nextActive = updated.length > 0 ? updated[0] : null;
@@ -102,15 +180,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const updateStore = async (store: StoreConfig) => {
+    await saveStoreSecret(store.id, store.consumerKey, store.consumerSecret);
     const updated = stores.map((s) => (s.id === store.id ? store : s));
     setStores(updated);
-    await AsyncStorage.setItem(STORAGE_KEY_STORES, JSON.stringify(updated));
+    await persistMetadataList(updated);
     if (activeStore?.id === store.id) {
       setActiveStore(store);
     }
   };
 
-  const api = activeStore ? new WooCommerceService(activeStore) : null;
+  const api = useMemo(() => {
+    return activeStore ? new WooCommerceService(activeStore) : null;
+  }, [activeStore]);
 
   return (
     <StoreContext.Provider

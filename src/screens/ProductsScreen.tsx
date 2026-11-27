@@ -14,9 +14,22 @@ import {
   ScrollView,
 } from 'react-native';
 import { useStore } from '../context/StoreContext';
+import { useTheme } from '../context/ThemeContext';
+import { FONTS } from '../theme/theme';
 import { WooProduct, WooVariation } from '../types';
-import { formatPrice, toPersianDigits } from '../utils/helpers';
-import { Search, Package, Edit3, X, Layers, Filter, Check, Plus, Sparkles, ImagePlus } from 'lucide-react-native';
+import { formatPrice, toPersianDigits, toEnglishDigits } from '../utils/helpers';
+import {
+  Search,
+  Package,
+  Edit3,
+  X,
+  Layers,
+  Filter,
+  Plus,
+  Percent,
+  CheckSquare,
+  Square,
+} from 'lucide-react-native';
 
 const STOCK_FILTERS = [
   { id: 'all', title: 'همه موجودی‌ها' },
@@ -39,12 +52,14 @@ const SORT_OPTIONS = [
   { id: 'title_asc', title: 'الفبایی', orderby: 'title', order: 'asc' },
 ];
 
-export const ProductsScreen = () => {
+export const ProductsScreen = ({ route }: any) => {
   const { activeStore, api } = useStore();
+  const { colors, isDark } = useTheme();
   const [products, setProducts] = useState<WooProduct[]>([]);
   const [categories, setCategories] = useState<{ id: number; name: string; count: number }[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
@@ -55,6 +70,14 @@ export const ProductsScreen = () => {
   const [selectedType, setSelectedType] = useState('all');
   const [selectedSort, setSelectedSort] = useState('date_desc');
   const [filterModalVisible, setFilterModalVisible] = useState(false);
+
+  // Bulk Price Editor States
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
+  const [bulkPriceModalVisible, setBulkPriceModalVisible] = useState(false);
+  const [bulkActionType, setBulkActionType] = useState<'increase_pct' | 'decrease_pct' | 'sale_pct' | 'increase_fixed'>('increase_pct');
+  const [bulkValue, setBulkValue] = useState('');
+  const [isBulkSaving, setIsBulkSaving] = useState(false);
 
   // Quick Edit Modal (Simple Product)
   const [editingProduct, setEditingProduct] = useState<WooProduct | null>(null);
@@ -85,7 +108,13 @@ export const ProductsScreen = () => {
   const [newImageUrl, setNewImageUrl] = useState('');
   const [isCreating, setIsCreating] = useState(false);
 
-  // بارگذاری دسته‌بندی‌ها
+  useEffect(() => {
+    const initialStock = route?.params?.initialStock;
+    if (initialStock) {
+      setSelectedStock(initialStock);
+    }
+  }, [route?.params?.initialStock]);
+
   const loadCategories = useCallback(async () => {
     if (!api) return;
     try {
@@ -97,45 +126,55 @@ export const ProductsScreen = () => {
   }, [api]);
 
   const fetchProducts = useCallback(
-    async (resetPage: boolean = false) => {
+    async (targetPage: number, overrideSearch?: string) => {
       if (!api) {
         setIsLoading(false);
+        setRefreshing(false);
+        setIsLoadingMore(false);
         return;
       }
 
-      const currentPage = resetPage ? 1 : page;
-      if (resetPage) setIsLoading(true);
+      if (targetPage === 1) {
+        setIsLoading(true);
+      } else {
+        setIsLoadingMore(true);
+      }
 
       const currentSort = SORT_OPTIONS.find((s) => s.id === selectedSort) || SORT_OPTIONS[0];
+      const query = overrideSearch !== undefined ? overrideSearch : searchQuery;
 
       try {
         const data = await api.getProducts({
-          search: searchQuery || undefined,
+          search: query.trim() || undefined,
           category: selectedCategory === 'all' ? undefined : selectedCategory,
           stock_status: selectedStock === 'all' ? undefined : selectedStock,
           type: selectedType === 'all' ? undefined : selectedType,
           orderby: currentSort.orderby,
           order: currentSort.order as any,
-          page: currentPage,
+          page: targetPage,
           per_page: 20,
         });
 
-        if (resetPage) {
+        if (targetPage === 1) {
           setProducts(data);
-          setPage(2);
         } else {
-          setProducts((prev) => [...prev, ...data]);
-          setPage((p) => p + 1);
+          setProducts((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            const uniqueNew = data.filter((p) => !existingIds.has(p.id));
+            return [...prev, ...uniqueNew];
+          });
         }
+        setPage(targetPage);
         setHasMore(data.length === 20);
       } catch (e) {
         console.error('Error fetching products:', e);
       } finally {
         setIsLoading(false);
         setRefreshing(false);
+        setIsLoadingMore(false);
       }
     },
-    [api, searchQuery, selectedCategory, selectedStock, selectedType, selectedSort, page]
+    [api, searchQuery, selectedCategory, selectedStock, selectedType, selectedSort]
   );
 
   useEffect(() => {
@@ -143,11 +182,73 @@ export const ProductsScreen = () => {
   }, [loadCategories, activeStore]);
 
   useEffect(() => {
-    fetchProducts(true);
+    fetchProducts(1);
   }, [selectedStock, selectedCategory, selectedType, selectedSort, activeStore]);
 
-  const handleSearch = () => {
-    fetchProducts(true);
+  const handleSearch = () => fetchProducts(1);
+
+  const clearSearch = () => {
+    setSearchQuery('');
+    fetchProducts(1, '');
+  };
+
+  const toggleProductSelect = (id: number) => {
+    setSelectedProductIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const exitBulkMode = () => {
+    setBulkMode(false);
+    setSelectedProductIds([]);
+  };
+
+  const applyBulkPriceUpdate = async () => {
+    if (!api || selectedProductIds.length === 0) return;
+    const numericVal = parseFloat(toEnglishDigits(bulkValue));
+    if (isNaN(numericVal) || numericVal <= 0) {
+      Alert.alert('خطا', 'لطفاً یک مقدار عددی معتبر وارد کنید.');
+      return;
+    }
+
+    const selectedItems = products.filter((p) => selectedProductIds.includes(p.id) && p.type !== 'variable');
+    if (selectedItems.length === 0) {
+      Alert.alert('توجه', 'ویرایش قیمت گروهی روی محصولات ساده اعمال می‌شود.');
+      return;
+    }
+
+    const updates = selectedItems.map((p) => {
+      const basePrice = Number(toEnglishDigits(p.regular_price || p.price || '0')) || 0;
+      if (bulkActionType === 'increase_pct') {
+        const nextPrice = Math.round(basePrice * (1 + numericVal / 100));
+        return { id: p.id, regular_price: String(nextPrice) };
+      } else if (bulkActionType === 'decrease_pct') {
+        const nextPrice = Math.max(0, Math.round(basePrice * (1 - numericVal / 100)));
+        return { id: p.id, regular_price: String(nextPrice) };
+      } else if (bulkActionType === 'increase_fixed') {
+        const nextPrice = Math.round(basePrice + numericVal);
+        return { id: p.id, regular_price: String(nextPrice) };
+      } else {
+        // sale_pct
+        const nextSale = Math.max(0, Math.round(basePrice * (1 - numericVal / 100)));
+        return { id: p.id, regular_price: String(basePrice), sale_price: String(nextSale) };
+      }
+    });
+
+    try {
+      setIsBulkSaving(true);
+      const updatedList = await api.batchUpdateProducts(updates);
+      const updatedMap = new Map(updatedList.map((u) => [u.id, u]));
+      setProducts((prev) => prev.map((p) => (updatedMap.has(p.id) ? { ...p, ...updatedMap.get(p.id)! } : p)));
+      setBulkPriceModalVisible(false);
+      setBulkValue('');
+      exitBulkMode();
+      Alert.alert('موفقیت', `قیمت ${toPersianDigits(updates.length)} محصول با موفقیت بروزرسانی شد.`);
+    } catch (e) {
+      Alert.alert('خطا', 'بروزرسانی گروهی قیمت‌ها با خطا مواجه شد.');
+    } finally {
+      setIsBulkSaving(false);
+    }
   };
 
   const handleOpenEdit = async (product: WooProduct) => {
@@ -176,10 +277,12 @@ export const ProductsScreen = () => {
     if (!api || !editingProduct) return;
     try {
       setIsSaving(true);
-      const parsedStock = stockQuantity === '' ? null : parseInt(stockQuantity, 10);
+      const cleanStockStr = toEnglishDigits(stockQuantity);
+      const parsedStock = cleanStockStr === '' ? null : parseInt(cleanStockStr, 10);
       const updated = await api.updateProductPriceAndStock(editingProduct.id, {
-        regular_price: regularPrice,
-        sale_price: salePrice,
+        regular_price: toEnglishDigits(regularPrice),
+        sale_price: toEnglishDigits(salePrice),
+        manage_stock: parsedStock !== null,
         stock_quantity: parsedStock,
         stock_status: parsedStock === 0 ? 'outofstock' : 'instock',
       });
@@ -205,10 +308,11 @@ export const ProductsScreen = () => {
     if (!api || !variableProduct || !editingVariation) return;
     try {
       setIsSavingVar(true);
-      const parsedStock = varStockQuantity === '' ? null : parseInt(varStockQuantity, 10);
+      const cleanStockStr = toEnglishDigits(varStockQuantity);
+      const parsedStock = cleanStockStr === '' ? null : parseInt(cleanStockStr, 10);
       const updatedVar = await api.updateProductVariation(variableProduct.id, editingVariation.id, {
-        regular_price: varRegularPrice,
-        sale_price: varSalePrice,
+        regular_price: toEnglishDigits(varRegularPrice),
+        sale_price: toEnglishDigits(varSalePrice),
         stock_quantity: parsedStock,
         stock_status: parsedStock === 0 ? 'outofstock' : 'instock',
       });
@@ -225,29 +329,30 @@ export const ProductsScreen = () => {
 
   const handleCreateProduct = async () => {
     if (!api) return;
-    if (!newTitle.trim() || !newRegularPrice.trim()) {
+    const cleanPrice = toEnglishDigits(newRegularPrice);
+    if (!newTitle.trim() || !cleanPrice) {
       Alert.alert('خطا', 'نام محصول و قیمت عادی الزامی هستند.');
       return;
     }
 
     try {
       setIsCreating(true);
+      const cleanStock = toEnglishDigits(newStock);
       const payload: any = {
         name: newTitle.trim(),
         type: 'simple',
-        regular_price: newRegularPrice.trim(),
-        sale_price: newSalePrice.trim() || undefined,
+        regular_price: cleanPrice,
+        sale_price: toEnglishDigits(newSalePrice) || undefined,
         sku: newSku.trim() || undefined,
         description: newDescription.trim() || undefined,
-        manage_stock: !!newStock.trim(),
-        stock_quantity: newStock.trim() ? parseInt(newStock.trim(), 10) : undefined,
-        stock_status: newStock.trim() && parseInt(newStock.trim(), 10) <= 0 ? 'outofstock' : 'instock',
+        manage_stock: !!cleanStock,
+        stock_quantity: cleanStock ? parseInt(cleanStock, 10) : undefined,
+        stock_status: cleanStock && parseInt(cleanStock, 10) <= 0 ? 'outofstock' : 'instock',
       };
 
       if (newCategory) {
         payload.categories = [{ id: newCategory }];
       }
-
       if (newImageUrl.trim()) {
         payload.images = [{ src: newImageUrl.trim() }];
       }
@@ -255,7 +360,6 @@ export const ProductsScreen = () => {
       const created = await api.createProduct(payload);
       setProducts((prev) => [created, ...prev]);
 
-      // پاک کردن فرم
       setNewTitle('');
       setNewRegularPrice('');
       setNewSalePrice('');
@@ -275,7 +379,8 @@ export const ProductsScreen = () => {
     }
   };
 
-  const hasActiveFilters = selectedStock !== 'all' || selectedCategory !== 'all' || selectedType !== 'all' || selectedSort !== 'date_desc';
+  const hasActiveFilters =
+    selectedStock !== 'all' || selectedCategory !== 'all' || selectedType !== 'all' || selectedSort !== 'date_desc';
 
   const resetAllFilters = () => {
     setSelectedStock('all');
@@ -286,126 +391,213 @@ export const ProductsScreen = () => {
   };
 
   return (
-    <View style={styles.container}>
-      {/* Search Header, Filter Button & Add Product Button */}
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
+      {/* Top Action Row */}
       <View style={styles.topHeaderRow}>
         <TouchableOpacity
-          style={styles.addProductBtn}
+          style={[styles.iconActionBtn, { backgroundColor: colors.success }]}
           onPress={() => setCreateModalVisible(true)}
         >
           <Plus size={20} color="#ffffff" />
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.filterBtn, hasActiveFilters && styles.filterBtnActive]}
-          onPress={() => setFilterModalVisible(true)}
+          style={[
+            styles.iconActionBtn,
+            {
+              backgroundColor: bulkMode ? colors.purple : colors.card,
+              borderWidth: 1,
+              borderColor: bulkMode ? colors.purple : colors.cardBorder,
+            },
+          ]}
+          onPress={() => (bulkMode ? exitBulkMode() : setBulkMode(true))}
         >
-          <Filter size={18} color={hasActiveFilters ? '#ffffff' : '#2563eb'} />
+          <Percent size={18} color={bulkMode ? '#ffffff' : colors.purple} />
         </TouchableOpacity>
 
-        <View style={styles.searchContainer}>
-          <TouchableOpacity style={styles.searchIconBtn} onPress={handleSearch}>
-            <Search size={18} color="#64748b" />
-          </TouchableOpacity>
+        <TouchableOpacity
+          style={[
+            styles.iconActionBtn,
+            {
+              backgroundColor: hasActiveFilters ? colors.primary : colors.card,
+              borderWidth: 1,
+              borderColor: hasActiveFilters ? colors.primary : colors.cardBorder,
+            },
+          ]}
+          onPress={() => setFilterModalVisible(true)}
+        >
+          <Filter size={18} color={hasActiveFilters ? '#ffffff' : colors.primary} />
+        </TouchableOpacity>
+
+        <View style={[styles.searchContainer, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
+          {searchQuery.length > 0 && (
+            <TouchableOpacity style={styles.searchIconBtn} onPress={clearSearch}>
+              <X size={16} color={colors.textMuted} />
+            </TouchableOpacity>
+          )}
           <TextInput
-            style={styles.searchInput}
-            placeholder="جستجوی نام کالا یا کد SKU..."
-            placeholderTextColor="#94a3b8"
+            style={[styles.searchInput, { color: colors.text }]}
+            placeholder="جستجوی کالا یا SKU..."
+            placeholderTextColor={colors.textMuted}
             value={searchQuery}
             onChangeText={setSearchQuery}
             onSubmitEditing={handleSearch}
             textAlign="right"
             returnKeyType="search"
           />
+          <TouchableOpacity style={styles.searchIconBtn} onPress={handleSearch}>
+            <Search size={18} color={colors.textMuted} />
+          </TouchableOpacity>
         </View>
       </View>
 
-      {/* Quick Category / Stock Horizontal Filter */}
-      <View style={styles.quickFilterWrapper}>
+      {/* Quick Stock Filter Chips */}
+      <View style={[styles.quickFilterWrapper, { borderBottomColor: colors.divider }]}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickFilterList}>
           {STOCK_FILTERS.map((f) => {
             const isSelected = selectedStock === f.id;
             return (
               <TouchableOpacity
                 key={f.id}
-                style={[styles.quickChip, isSelected && styles.quickChipActive]}
+                style={[
+                  styles.quickChip,
+                  { backgroundColor: colors.card, borderColor: colors.cardBorder },
+                  isSelected && { backgroundColor: colors.primary, borderColor: colors.primary },
+                ]}
                 onPress={() => setSelectedStock(f.id)}
               >
-                <Text style={[styles.quickChipText, isSelected && styles.quickChipTextActive]}>{f.title}</Text>
+                <Text style={[styles.quickChipText, { color: isSelected ? '#FFFFFF' : colors.textMuted }]}>
+                  {f.title}
+                </Text>
               </TouchableOpacity>
             );
           })}
         </ScrollView>
       </View>
 
+      {/* Bulk Price Mode Banner */}
+      {bulkMode && (
+        <View style={[styles.bulkBanner, { backgroundColor: colors.purpleSoft }]}>
+          <TouchableOpacity onPress={exitBulkMode}>
+            <Text style={[styles.bulkCancelText, { color: colors.danger }]}>لغو</Text>
+          </TouchableOpacity>
+          <Text style={[styles.bulkBannerText, { color: colors.purple }]}>
+            {selectedProductIds.length > 0
+              ? `${toPersianDigits(selectedProductIds.length)} کالا برای تغییر قیمت گروهی انتخاب شد`
+              : 'محصولات ساده را برای تغییر قیمت گروهی انتخاب کنید'}
+          </Text>
+        </View>
+      )}
+
       {/* Product List */}
-      {isLoading && page === 1 ? (
+      {isLoading ? (
         <View style={styles.centerContainer}>
-          <ActivityIndicator size="large" color="#2563eb" />
-          <Text style={styles.loadingText}>در حال فراخوانی کامل محصولات...</Text>
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={[styles.loadingText, { color: colors.textMuted }]}>در حال فراخوانی محصولات...</Text>
         </View>
       ) : (
         <FlatList
           data={products}
           keyExtractor={(item) => item.id.toString()}
-          contentContainerStyle={styles.listContent}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => fetchProducts(true)} colors={['#2563eb']} />}
+          contentContainerStyle={[styles.listContent, bulkMode && { paddingBottom: 90 }]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                setRefreshing(true);
+                fetchProducts(1);
+              }}
+              colors={[colors.primary]}
+            />
+          }
           onEndReached={() => {
-            if (!isLoading && hasMore) fetchProducts(false);
+            if (!isLoading && !isLoadingMore && hasMore) fetchProducts(page + 1);
           }}
-          onEndReachedThreshold={0.5}
+          onEndReachedThreshold={0.4}
+          ListFooterComponent={
+            isLoadingMore ? <ActivityIndicator style={{ marginVertical: 16 }} color={colors.primary} /> : null
+          }
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
-              <Package size={48} color="#cbd5e1" />
-              <Text style={styles.emptyTitle}>محصولی با این فیلترها یافت نشد</Text>
+              <Package size={48} color={colors.textMuted} />
+              <Text style={[styles.emptyTitle, { color: colors.textSecondary }]}>محصولی با این فیلترها یافت نشد</Text>
               {hasActiveFilters && (
-                <TouchableOpacity style={styles.resetBtn} onPress={resetAllFilters}>
+                <TouchableOpacity style={[styles.resetBtn, { backgroundColor: colors.primary }]} onPress={resetAllFilters}>
                   <Text style={styles.resetBtnText}>حذف همه فیلترها</Text>
                 </TouchableOpacity>
               )}
             </View>
           }
           renderItem={({ item }) => {
-            const isOutOfStock = item.stock_status === 'outofstock' || (item.stock_quantity !== null && item.stock_quantity <= 0);
+            const isOutOfStock =
+              item.stock_status === 'outofstock' || (item.stock_quantity !== null && item.stock_quantity <= 0);
             const imageUri = item.images?.[0]?.src;
             const isVariable = item.type === 'variable';
             const categoriesText = item.categories?.map((c) => c.name).join('، ');
+            const isChecked = selectedProductIds.includes(item.id);
 
             return (
-              <View style={styles.productCard}>
+              <TouchableOpacity
+                activeOpacity={bulkMode ? 0.7 : 1}
+                onPress={() => {
+                  if (bulkMode && !isVariable) toggleProductSelect(item.id);
+                }}
+                style={[
+                  styles.productCard,
+                  { backgroundColor: colors.card, borderColor: isChecked ? colors.purple : colors.cardBorder },
+                  isChecked && { borderWidth: 1.5 },
+                ]}
+              >
                 <View style={styles.cardMain}>
                   <View style={styles.infoContainer}>
-                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center' }}>
-                      <Text style={styles.productName} numberOfLines={2}>
+                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
+                      {bulkMode &&
+                        !isVariable &&
+                        (isChecked ? (
+                          <CheckSquare size={18} color={colors.purple} />
+                        ) : (
+                          <Square size={18} color={colors.textMuted} />
+                        ))}
+                      <Text style={[styles.productName, { color: colors.text }]} numberOfLines={2}>
                         {item.name}
                       </Text>
                       {isVariable && (
-                        <View style={styles.variableBadge}>
-                          <Text style={styles.variableBadgeText}>متغیر</Text>
+                        <View style={[styles.variableBadge, { backgroundColor: colors.purpleSoft }]}>
+                          <Text style={[styles.variableBadgeText, { color: colors.purple }]}>متغیر</Text>
                         </View>
                       )}
                     </View>
 
                     {categoriesText ? (
-                      <Text style={styles.categoryName} numberOfLines={1}>
+                      <Text style={[styles.categoryName, { color: colors.textMuted }]} numberOfLines={1}>
                         {categoriesText}
                       </Text>
                     ) : null}
 
                     <View style={styles.priceRow}>
-                      <Text style={styles.priceValue}>
+                      <Text style={[styles.priceValue, { color: colors.success }]}>
                         {formatPrice(item.price || item.regular_price, activeStore?.currencySymbol)}
                       </Text>
                       {item.sale_price ? (
-                        <Text style={styles.oldPrice}>
+                        <Text style={[styles.oldPrice, { color: colors.textMuted }]}>
                           {formatPrice(item.regular_price, activeStore?.currencySymbol)}
                         </Text>
                       ) : null}
                     </View>
 
                     <View style={styles.stockBadgeRow}>
-                      <View style={[styles.stockBadge, isOutOfStock ? styles.outOfStockBg : styles.inStockBg]}>
-                        <Text style={[styles.stockBadgeText, isOutOfStock ? styles.outOfStockText : styles.inStockText]}>
+                      <View
+                        style={[
+                          styles.stockBadge,
+                          { backgroundColor: isOutOfStock ? colors.dangerSoft : colors.successSoft },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.stockBadgeText,
+                            { color: isOutOfStock ? colors.danger : colors.success },
+                          ]}
+                        >
                           {isOutOfStock
                             ? 'ناموجود'
                             : item.stock_quantity !== null
@@ -417,51 +609,151 @@ export const ProductsScreen = () => {
                   </View>
 
                   {imageUri ? (
-                    <Image source={{ uri: imageUri }} style={styles.productImage} />
+                    <Image source={{ uri: imageUri }} style={[styles.productImage, { backgroundColor: colors.surfaceAlt }]} />
                   ) : (
-                    <View style={styles.noImage}>
-                      <Package size={24} color="#94a3b8" />
+                    <View style={[styles.noImage, { backgroundColor: colors.surfaceAlt }]}>
+                      <Package size={24} color={colors.textMuted} />
                     </View>
                   )}
                 </View>
 
-                {/* Edit Action */}
-                <TouchableOpacity style={styles.quickEditBtn} onPress={() => handleOpenEdit(item)}>
-                  {isVariable ? (
-                    <>
-                      <Layers size={15} color="#2563eb" style={{ marginLeft: 6 }} />
-                      <Text style={styles.quickEditText}>مدیریت قیمت و موجودی متغیرها</Text>
-                    </>
-                  ) : (
-                    <>
-                      <Edit3 size={15} color="#2563eb" style={{ marginLeft: 6 }} />
-                      <Text style={styles.quickEditText}>ویرایش سریع قیمت و موجودی</Text>
-                    </>
-                  )}
-                </TouchableOpacity>
-              </View>
+                {!bulkMode && (
+                  <TouchableOpacity
+                    style={[styles.quickEditBtn, { backgroundColor: colors.primarySoft }]}
+                    onPress={() => handleOpenEdit(item)}
+                  >
+                    {isVariable ? (
+                      <>
+                        <Layers size={15} color={colors.primary} style={{ marginLeft: 6 }} />
+                        <Text style={[styles.quickEditText, { color: colors.primaryText }]}>
+                          مدیریت قیمت و موجودی متغیرها
+                        </Text>
+                      </>
+                    ) : (
+                      <>
+                        <Edit3 size={15} color={colors.primary} style={{ marginLeft: 6 }} />
+                        <Text style={[styles.quickEditText, { color: colors.primaryText }]}>
+                          ویرایش سریع قیمت و موجودی
+                        </Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                )}
+              </TouchableOpacity>
             );
           }}
         />
       )}
 
+      {/* Floating Bulk Price Action Bar */}
+      {bulkMode && selectedProductIds.length > 0 && (
+        <View style={[styles.floatingBar, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
+          <TouchableOpacity
+            style={[styles.floatingActionBtn, { backgroundColor: colors.purple }]}
+            onPress={() => setBulkPriceModalVisible(true)}
+          >
+            <Text style={styles.floatingActionText}>
+              اعمال تغییر قیمت روی {toPersianDigits(selectedProductIds.length)} کالا
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Bulk Price Modal */}
+      <Modal
+        visible={bulkPriceModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBulkPriceModalVisible(false)}
+      >
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { backgroundColor: colors.card }]}>
+            <View style={styles.modalHeader}>
+              <TouchableOpacity onPress={() => setBulkPriceModalVisible(false)}>
+                <X size={20} color={colors.textMuted} />
+              </TouchableOpacity>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>ویرایش گروهی قیمت‌ها</Text>
+            </View>
+
+            <View style={styles.filterOptionsGrid}>
+              {[
+                { id: 'increase_pct', title: 'افزایش درصدی (%)' },
+                { id: 'decrease_pct', title: 'کاهش درصدی (%)' },
+                { id: 'sale_pct', title: 'تخفیف حراج (%)' },
+                { id: 'increase_fixed', title: 'افزایش مبلغ ثابت' },
+              ].map((opt) => {
+                const active = bulkActionType === opt.id;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    style={[
+                      styles.filterOptionChip,
+                      { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                      active && { backgroundColor: colors.purpleSoft, borderColor: colors.purple },
+                    ]}
+                    onPress={() => setBulkActionType(opt.id as any)}
+                  >
+                    <Text style={[styles.filterOptionText, { color: active ? colors.purple : colors.textSecondary }]}>
+                      {opt.title}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>
+              {bulkActionType === 'increase_fixed' ? 'مبلغ افزایش (تومان)' : 'درصد تغییر (مثلاً ۱۰)'}
+            </Text>
+            <TextInput
+              style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
+              keyboardType="numeric"
+              value={bulkValue}
+              onChangeText={setBulkValue}
+              placeholder={bulkActionType === 'increase_fixed' ? 'مثلاً ۵۰۰۰۰' : 'مثلاً ۱۵'}
+              placeholderTextColor={colors.textMuted}
+              textAlign="right"
+            />
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: colors.purple }]}
+                onPress={applyBulkPriceUpdate}
+                disabled={isBulkSaving}
+              >
+                {isBulkSaving ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.saveBtnText}>اعمال روی کالاهای انتخابی</Text>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
+                onPress={() => setBulkPriceModalVisible(false)}
+              >
+                <Text style={[styles.cancelModalText, { color: colors.textSecondary }]}>انصراف</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* Add New Product Modal */}
       <Modal visible={createModalVisible} transparent animationType="slide" onRequestClose={() => setCreateModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { maxHeight: '90%' }]}>
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { maxHeight: '90%', backgroundColor: colors.card }]}>
             <View style={styles.modalHeader}>
               <TouchableOpacity onPress={() => setCreateModalVisible(false)}>
-                <X size={20} color="#64748b" />
+                <X size={20} color={colors.textMuted} />
               </TouchableOpacity>
-              <Text style={styles.modalTitle}>افزودن محصول جدید به ووکامرس</Text>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>افزودن محصول جدید به ووکامرس</Text>
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={styles.modalLabel}>نام محصول *</Text>
+              <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>نام محصول *</Text>
               <TextInput
-                style={styles.modalInput}
+                style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="مثلاً: گوشی موبایل سامسونگ S24"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 value={newTitle}
                 onChangeText={setNewTitle}
                 textAlign="right"
@@ -469,11 +761,11 @@ export const ProductsScreen = () => {
 
               <View style={{ flexDirection: 'row-reverse', gap: 10 }}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.modalLabel}>قیمت عادی (تومان) *</Text>
+                  <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>قیمت عادی *</Text>
                   <TextInput
-                    style={styles.modalInput}
+                    style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                     placeholder="مثلاً: ۲۵۰۰۰۰۰۰"
-                    placeholderTextColor="#94a3b8"
+                    placeholderTextColor={colors.textMuted}
                     keyboardType="numeric"
                     value={newRegularPrice}
                     onChangeText={setNewRegularPrice}
@@ -481,11 +773,11 @@ export const ProductsScreen = () => {
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.modalLabel}>قیمت حراج / تخفیف</Text>
+                  <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>قیمت حراج</Text>
                   <TextInput
-                    style={styles.modalInput}
+                    style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                     placeholder="اختیاری"
-                    placeholderTextColor="#94a3b8"
+                    placeholderTextColor={colors.textMuted}
                     keyboardType="numeric"
                     value={newSalePrice}
                     onChangeText={setNewSalePrice}
@@ -496,11 +788,11 @@ export const ProductsScreen = () => {
 
               <View style={{ flexDirection: 'row-reverse', gap: 10 }}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.modalLabel}>موجودی انبار (تعداد)</Text>
+                  <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>موجودی انبار</Text>
                   <TextInput
-                    style={styles.modalInput}
+                    style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                     placeholder="مثلاً: ۱۰"
-                    placeholderTextColor="#94a3b8"
+                    placeholderTextColor={colors.textMuted}
                     keyboardType="numeric"
                     value={newStock}
                     onChangeText={setNewStock}
@@ -508,11 +800,11 @@ export const ProductsScreen = () => {
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.modalLabel}>کد محصول (SKU)</Text>
+                  <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>کد محصول (SKU)</Text>
                   <TextInput
-                    style={styles.modalInput}
-                    placeholder="مثلاً: SAM-S24-128"
-                    placeholderTextColor="#94a3b8"
+                    style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
+                    placeholder="SAM-S24"
+                    placeholderTextColor={colors.textMuted}
                     value={newSku}
                     onChangeText={setNewSku}
                     textAlign="right"
@@ -520,11 +812,11 @@ export const ProductsScreen = () => {
                 </View>
               </View>
 
-              <Text style={styles.modalLabel}>لینک عکس محصول (URL)</Text>
+              <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>لینک عکس محصول (URL)</Text>
               <TextInput
-                style={styles.modalInput}
+                style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="https://myshop.com/image.jpg"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 value={newImageUrl}
                 onChangeText={setNewImageUrl}
                 autoCapitalize="none"
@@ -532,17 +824,21 @@ export const ProductsScreen = () => {
 
               {categories.length > 0 && (
                 <>
-                  <Text style={styles.modalLabel}>انتخاب دسته‌بندی</Text>
+                  <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>انتخاب دسته‌بندی</Text>
                   <View style={styles.filterOptionsGrid}>
                     {categories.map((c) => {
                       const isSelected = newCategory === c.id;
                       return (
                         <TouchableOpacity
                           key={c.id}
-                          style={[styles.filterOptionChip, isSelected && styles.filterOptionChipActive]}
+                          style={[
+                            styles.filterOptionChip,
+                            { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                            isSelected && { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                          ]}
                           onPress={() => setNewCategory(isSelected ? null : c.id)}
                         >
-                          <Text style={[styles.filterOptionText, isSelected && styles.filterOptionTextActive]}>
+                          <Text style={[styles.filterOptionText, { color: isSelected ? colors.primaryText : colors.textSecondary }]}>
                             {c.name}
                           </Text>
                         </TouchableOpacity>
@@ -552,11 +848,11 @@ export const ProductsScreen = () => {
                 </>
               )}
 
-              <Text style={styles.modalLabel}>توضیحات کوتاه محصول</Text>
+              <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>توضیحات کوتاه محصول</Text>
               <TextInput
-                style={[styles.modalInput, { height: 70 }]}
+                style={[styles.modalInput, { height: 70, backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
                 placeholder="توضیحات معرفی محصول..."
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={colors.textMuted}
                 multiline
                 numberOfLines={3}
                 value={newDescription}
@@ -567,17 +863,17 @@ export const ProductsScreen = () => {
 
             <View style={styles.modalActions}>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.saveBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
                 onPress={handleCreateProduct}
                 disabled={isCreating}
               >
-                {isCreating ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>ایجاد و انتشار در سایت</Text>}
+                {isCreating ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>ایجاد و انتشار</Text>}
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.cancelModalBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
                 onPress={() => setCreateModalVisible(false)}
               >
-                <Text style={styles.cancelModalText}>انصراف</Text>
+                <Text style={[styles.cancelModalText, { color: colors.textSecondary }]}>انصراف</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -586,60 +882,78 @@ export const ProductsScreen = () => {
 
       {/* Advanced Filter Modal */}
       <Modal visible={filterModalVisible} transparent animationType="slide" onRequestClose={() => setFilterModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { maxHeight: '85%' }]}>
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { maxHeight: '85%', backgroundColor: colors.card }]}>
             <View style={styles.modalHeader}>
               <TouchableOpacity onPress={() => setFilterModalVisible(false)}>
-                <X size={20} color="#64748b" />
+                <X size={20} color={colors.textMuted} />
               </TouchableOpacity>
-              <Text style={styles.modalTitle}>فیلترهای پیشرفته و مرتب‌سازی</Text>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>فیلترهای پیشرفته و مرتب‌سازی</Text>
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
-              {/* Sort By */}
-              <Text style={styles.filterSectionTitle}>مرتب‌سازی بر اساس</Text>
+              <Text style={[styles.filterSectionTitle, { color: colors.textSecondary }]}>مرتب‌سازی بر اساس</Text>
               <View style={styles.filterOptionsGrid}>
                 {SORT_OPTIONS.map((s) => {
                   const isSelected = selectedSort === s.id;
                   return (
                     <TouchableOpacity
                       key={s.id}
-                      style={[styles.filterOptionChip, isSelected && styles.filterOptionChipActive]}
+                      style={[
+                        styles.filterOptionChip,
+                        { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                        isSelected && { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                      ]}
                       onPress={() => setSelectedSort(s.id)}
                     >
-                      <Text style={[styles.filterOptionText, isSelected && styles.filterOptionTextActive]}>{s.title}</Text>
+                      <Text style={[styles.filterOptionText, { color: isSelected ? colors.primaryText : colors.textSecondary }]}>
+                        {s.title}
+                      </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
 
-              {/* Product Type Filter */}
-              <Text style={styles.filterSectionTitle}>نوع محصول</Text>
+              <Text style={[styles.filterSectionTitle, { color: colors.textSecondary }]}>نوع محصول</Text>
               <View style={styles.filterOptionsGrid}>
                 {TYPE_FILTERS.map((t) => {
                   const isSelected = selectedType === t.id;
                   return (
                     <TouchableOpacity
                       key={t.id}
-                      style={[styles.filterOptionChip, isSelected && styles.filterOptionChipActive]}
+                      style={[
+                        styles.filterOptionChip,
+                        { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                        isSelected && { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                      ]}
                       onPress={() => setSelectedType(t.id)}
                     >
-                      <Text style={[styles.filterOptionText, isSelected && styles.filterOptionTextActive]}>{t.title}</Text>
+                      <Text style={[styles.filterOptionText, { color: isSelected ? colors.primaryText : colors.textSecondary }]}>
+                        {t.title}
+                      </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
 
-              {/* Category Filter */}
               {categories.length > 0 && (
                 <>
-                  <Text style={styles.filterSectionTitle}>دسته‌بندی‌های فروشگاه</Text>
+                  <Text style={[styles.filterSectionTitle, { color: colors.textSecondary }]}>دسته‌بندی‌های فروشگاه</Text>
                   <View style={styles.filterOptionsGrid}>
                     <TouchableOpacity
-                      style={[styles.filterOptionChip, selectedCategory === 'all' && styles.filterOptionChipActive]}
+                      style={[
+                        styles.filterOptionChip,
+                        { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                        selectedCategory === 'all' && { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                      ]}
                       onPress={() => setSelectedCategory('all')}
                     >
-                      <Text style={[styles.filterOptionText, selectedCategory === 'all' && styles.filterOptionTextActive]}>
+                      <Text
+                        style={[
+                          styles.filterOptionText,
+                          { color: selectedCategory === 'all' ? colors.primaryText : colors.textSecondary },
+                        ]}
+                      >
                         همه دسته‌ها
                       </Text>
                     </TouchableOpacity>
@@ -648,10 +962,19 @@ export const ProductsScreen = () => {
                       return (
                         <TouchableOpacity
                           key={c.id}
-                          style={[styles.filterOptionChip, isSelected && styles.filterOptionChipActive]}
+                          style={[
+                            styles.filterOptionChip,
+                            { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder },
+                            isSelected && { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                          ]}
                           onPress={() => setSelectedCategory(c.id)}
                         >
-                          <Text style={[styles.filterOptionText, isSelected && styles.filterOptionTextActive]}>
+                          <Text
+                            style={[
+                              styles.filterOptionText,
+                              { color: isSelected ? colors.primaryText : colors.textSecondary },
+                            ]}
+                          >
                             {c.name} ({toPersianDigits(c.count)})
                           </Text>
                         </TouchableOpacity>
@@ -664,16 +987,16 @@ export const ProductsScreen = () => {
 
             <View style={styles.modalActions}>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.saveBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
                 onPress={() => setFilterModalVisible(false)}
               >
                 <Text style={styles.saveBtnText}>اعمال فیلترها</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.cancelModalBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
                 onPress={resetAllFilters}
               >
-                <Text style={styles.cancelModalText}>پاک کردن فیلترها</Text>
+                <Text style={[styles.cancelModalText, { color: colors.textSecondary }]}>پاک کردن</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -682,109 +1005,125 @@ export const ProductsScreen = () => {
 
       {/* Simple Product Edit Modal */}
       <Modal visible={!!editingProduct} transparent animationType="fade" onRequestClose={() => setEditingProduct(null)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { backgroundColor: colors.card }]}>
             <View style={styles.modalHeader}>
               <TouchableOpacity onPress={() => setEditingProduct(null)}>
-                <X size={20} color="#64748b" />
+                <X size={20} color={colors.textMuted} />
               </TouchableOpacity>
-              <Text style={styles.modalTitle}>ویرایش سریع کالا</Text>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>ویرایش سریع کالا</Text>
             </View>
 
-            <Text style={styles.modalProductName} numberOfLines={2}>
+            <Text style={[styles.modalProductName, { color: colors.textSecondary }]} numberOfLines={2}>
               {editingProduct?.name}
             </Text>
 
-            <Text style={styles.modalLabel}>قیمت عادی ({activeStore?.currencySymbol || 'تومان'})</Text>
+            <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>
+              قیمت عادی ({activeStore?.currencySymbol || 'تومان'})
+            </Text>
             <TextInput
-              style={styles.modalInput}
+              style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
               keyboardType="numeric"
               value={regularPrice}
               onChangeText={setRegularPrice}
               textAlign="right"
               placeholder="مثلاً ۱۰۰۰۰۰"
+              placeholderTextColor={colors.textMuted}
             />
 
-            <Text style={styles.modalLabel}>قیمت فروش ویژه / حراج</Text>
+            <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>قیمت فروش ویژه / حراج</Text>
             <TextInput
-              style={styles.modalInput}
+              style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
               keyboardType="numeric"
               value={salePrice}
               onChangeText={setSalePrice}
               textAlign="right"
               placeholder="اختیاری"
+              placeholderTextColor={colors.textMuted}
             />
 
-            <Text style={styles.modalLabel}>تعداد موجودی در انبار</Text>
+            <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>تعداد موجودی در انبار</Text>
             <TextInput
-              style={styles.modalInput}
+              style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
               keyboardType="numeric"
               value={stockQuantity}
               onChangeText={setStockQuantity}
               textAlign="right"
               placeholder="تعداد عدد"
+              placeholderTextColor={colors.textMuted}
             />
 
             <View style={styles.modalActions}>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.saveBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
                 onPress={saveProductChanges}
                 disabled={isSaving}
               >
                 {isSaving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>ذخیره تغییرات</Text>}
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.cancelModalBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
                 onPress={() => setEditingProduct(null)}
               >
-                <Text style={styles.cancelModalText}>انصراف</Text>
+                <Text style={[styles.cancelModalText, { color: colors.textSecondary }]}>انصراف</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
 
-      {/* Variable Product Modal (List of variations) */}
+      {/* Variable Product Modal */}
       <Modal visible={!!variableProduct} transparent animationType="slide" onRequestClose={() => setVariableProduct(null)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { maxHeight: '85%' }]}>
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { maxHeight: '85%', backgroundColor: colors.card }]}>
             <View style={styles.modalHeader}>
               <TouchableOpacity onPress={() => setVariableProduct(null)}>
-                <X size={20} color="#64748b" />
+                <X size={20} color={colors.textMuted} />
               </TouchableOpacity>
-              <Text style={styles.modalTitle}>متغیرهای محصول</Text>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>متغیرهای محصول</Text>
             </View>
 
-            <Text style={styles.modalProductName} numberOfLines={2}>
+            <Text style={[styles.modalProductName, { color: colors.textSecondary }]} numberOfLines={2}>
               {variableProduct?.name}
             </Text>
 
             {isLoadingVariations ? (
               <View style={{ padding: 40, alignItems: 'center' }}>
-                <ActivityIndicator size="large" color="#2563eb" />
-                <Text style={{ marginTop: 10, color: '#64748b', fontSize: 13 }}>در حال بارگذاری متغیرها...</Text>
+                <ActivityIndicator size="large" color={colors.primary} />
+                <Text style={{ ...FONTS.medium, marginTop: 10, color: colors.textMuted, fontSize: 13 }}>
+                  در حال بارگذاری متغیرها...
+                </Text>
               </View>
             ) : (
               <ScrollView showsVerticalScrollIndicator={false}>
                 {variations.length === 0 ? (
-                  <Text style={{ textAlign: 'center', padding: 20, color: '#94a3b8' }}>متغیری یافت نشد.</Text>
+                  <Text style={{ ...FONTS.regular, textAlign: 'center', padding: 20, color: colors.textMuted }}>
+                    متغیری یافت نشد.
+                  </Text>
                 ) : (
                   variations.map((v) => {
-                    const attrText = v.attributes.map((a) => a.name + ': ' + a.option).join(' | ') || ('متغیر #' + v.id);
+                    const attrText =
+                      v.attributes.map((a) => a.name + ': ' + a.option).join(' | ') || 'متغیر #' + v.id;
                     return (
-                      <View key={v.id} style={styles.variationRow}>
+                      <View
+                        key={v.id}
+                        style={[styles.variationRow, { backgroundColor: colors.surfaceAlt, borderColor: colors.cardBorder }]}
+                      >
                         <View style={{ flex: 1, alignItems: 'flex-end', marginRight: 10 }}>
-                          <Text style={styles.variationTitle}>{attrText}</Text>
-                          <Text style={styles.variationPrice}>
+                          <Text style={[styles.variationTitle, { color: colors.text }]}>{attrText}</Text>
+                          <Text style={[styles.variationPrice, { color: colors.success }]}>
                             {formatPrice(v.price || v.regular_price, activeStore?.currencySymbol)}
                           </Text>
-                          <Text style={styles.variationStock}>
-                            {v.stock_quantity !== null ? ('موجودی: ' + toPersianDigits(v.stock_quantity)) : 'نامحدود'}
+                          <Text style={[styles.variationStock, { color: colors.textMuted }]}>
+                            {v.stock_quantity !== null ? 'موجودی: ' + toPersianDigits(v.stock_quantity) : 'نامحدود'}
                           </Text>
                         </View>
-                        <TouchableOpacity style={styles.varEditBtn} onPress={() => openEditSingleVariation(v)}>
-                          <Edit3 size={14} color="#2563eb" />
-                          <Text style={styles.varEditText}>ویرایش</Text>
+                        <TouchableOpacity
+                          style={[styles.varEditBtn, { backgroundColor: colors.primarySoft }]}
+                          onPress={() => openEditSingleVariation(v)}
+                        >
+                          <Edit3 size={14} color={colors.primary} />
+                          <Text style={[styles.varEditText, { color: colors.primaryText }]}>ویرایش</Text>
                         </TouchableOpacity>
                       </View>
                     );
@@ -798,62 +1137,67 @@ export const ProductsScreen = () => {
 
       {/* Edit Single Variation Modal */}
       <Modal visible={!!editingVariation} transparent animationType="fade" onRequestClose={() => setEditingVariation(null)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { backgroundColor: colors.card }]}>
             <View style={styles.modalHeader}>
               <TouchableOpacity onPress={() => setEditingVariation(null)}>
-                <X size={20} color="#64748b" />
+                <X size={20} color={colors.textMuted} />
               </TouchableOpacity>
-              <Text style={styles.modalTitle}>ویرایش متغیر کالا</Text>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>ویرایش متغیر کالا</Text>
             </View>
 
-            <Text style={styles.modalProductName}>
+            <Text style={[styles.modalProductName, { color: colors.textSecondary }]}>
               {editingVariation?.attributes.map((a) => a.name + ': ' + a.option).join(' | ')}
             </Text>
 
-            <Text style={styles.modalLabel}>قیمت عادی ({activeStore?.currencySymbol || 'تومان'})</Text>
+            <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>
+              قیمت عادی ({activeStore?.currencySymbol || 'تومان'})
+            </Text>
             <TextInput
-              style={styles.modalInput}
+              style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
               keyboardType="numeric"
               value={varRegularPrice}
               onChangeText={setVarRegularPrice}
               textAlign="right"
               placeholder="قیمت عادی"
+              placeholderTextColor={colors.textMuted}
             />
 
-            <Text style={styles.modalLabel}>قیمت حراج / فروش ویژه</Text>
+            <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>قیمت حراج / فروش ویژه</Text>
             <TextInput
-              style={styles.modalInput}
+              style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
               keyboardType="numeric"
               value={varSalePrice}
               onChangeText={setVarSalePrice}
               textAlign="right"
               placeholder="اختیاری"
+              placeholderTextColor={colors.textMuted}
             />
 
-            <Text style={styles.modalLabel}>موجودی انبار</Text>
+            <Text style={[styles.modalLabel, { color: colors.textSecondary }]}>موجودی انبار</Text>
             <TextInput
-              style={styles.modalInput}
+              style={[styles.modalInput, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder, color: colors.text }]}
               keyboardType="numeric"
               value={varStockQuantity}
               onChangeText={setVarStockQuantity}
               textAlign="right"
               placeholder="تعداد عدد"
+              placeholderTextColor={colors.textMuted}
             />
 
             <View style={styles.modalActions}>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.saveBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
                 onPress={saveVariationChanges}
                 disabled={isSavingVar}
               >
-                {isSavingVar ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>ذخیره تغییرات متغیر</Text>}
+                {isSavingVar ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>ذخیره تغییرات</Text>}
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalBtn, styles.cancelModalBtn]}
+                style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
                 onPress={() => setEditingVariation(null)}
               >
-                <Text style={styles.cancelModalText}>انصراف</Text>
+                <Text style={[styles.cancelModalText, { color: colors.textSecondary }]}>انصراف</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -864,10 +1208,7 @@ export const ProductsScreen = () => {
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
+  container: { flex: 1 },
   topHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -875,56 +1216,32 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     gap: 8,
   },
-  addProductBtn: {
+  iconActionBtn: {
     width: 44,
     height: 44,
     borderRadius: 12,
-    backgroundColor: '#16a34a',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#16a34a',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  filterBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#eff6ff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#dbeafe',
-  },
-  filterBtnActive: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
   },
   searchContainer: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#ffffff',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     height: 44,
   },
-  searchIconBtn: {
-    padding: 6,
-  },
+  searchIconBtn: { padding: 5 },
   searchInput: {
+    ...FONTS.regular,
     flex: 1,
     fontSize: 13,
-    color: '#0f172a',
+    paddingHorizontal: 6,
   },
   quickFilterWrapper: {
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
   },
   quickFilterList: {
     paddingHorizontal: 16,
@@ -934,32 +1251,36 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 20,
-    backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  quickChipActive: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
   },
   quickChipText: {
+    ...FONTS.semibold,
     fontSize: 12,
-    color: '#64748b',
-    fontWeight: '600',
   },
-  quickChipTextActive: {
-    color: '#ffffff',
+  bulkBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  bulkBannerText: {
+    ...FONTS.bold,
+    fontSize: 12,
+  },
+  bulkCancelText: {
+    ...FONTS.bold,
+    fontSize: 12,
   },
   categoryName: {
+    ...FONTS.regular,
     fontSize: 11,
-    color: '#94a3b8',
     textAlign: 'right',
     marginBottom: 4,
   },
   filterSectionTitle: {
+    ...FONTS.bold,
     fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
     textAlign: 'right',
     marginTop: 12,
     marginBottom: 8,
@@ -968,56 +1289,38 @@ const styles = StyleSheet.create({
     flexDirection: 'row-reverse',
     flexWrap: 'wrap',
     gap: 8,
-    marginBottom: 8,
+    marginBottom: 10,
   },
   filterOptionChip: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 10,
-    backgroundColor: '#f8fafc',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  filterOptionChipActive: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#2563eb',
   },
   filterOptionText: {
+    ...FONTS.semibold,
     fontSize: 12,
-    color: '#475569',
-    fontWeight: '600',
-  },
-  filterOptionTextActive: {
-    color: '#2563eb',
-    fontWeight: '700',
   },
   resetBtn: {
     marginTop: 12,
-    backgroundColor: '#2563eb',
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 10,
   },
   resetBtnText: {
+    ...FONTS.bold,
     color: '#fff',
     fontSize: 12,
-    fontWeight: '700',
   },
   listContent: {
     padding: 16,
-    paddingTop: 8,
+    paddingTop: 10,
   },
   productCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 14,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: '#f1f5f9',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.03,
-    shadowRadius: 5,
   },
   cardMain: {
     flexDirection: 'row',
@@ -1029,24 +1332,20 @@ const styles = StyleSheet.create({
     marginRight: 12,
   },
   productName: {
+    ...FONTS.bold,
     fontSize: 14,
-    fontWeight: '700',
-    color: '#0f172a',
     textAlign: 'right',
-    marginBottom: 6,
+    marginBottom: 4,
     flex: 1,
   },
   variableBadge: {
-    backgroundColor: '#f3e8ff',
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
-    marginLeft: 6,
   },
   variableBadgeText: {
+    ...FONTS.bold,
     fontSize: 10,
-    color: '#9333ea',
-    fontWeight: '700',
   },
   priceRow: {
     flexDirection: 'row-reverse',
@@ -1054,51 +1353,34 @@ const styles = StyleSheet.create({
     marginVertical: 4,
   },
   priceValue: {
+    ...FONTS.extrabold,
     fontSize: 14,
-    fontWeight: '800',
-    color: '#16a34a',
   },
   oldPrice: {
+    ...FONTS.regular,
     fontSize: 12,
-    color: '#94a3b8',
     textDecorationLine: 'line-through',
     marginRight: 8,
   },
-  stockBadgeRow: {
-    marginTop: 4,
-  },
+  stockBadgeRow: { marginTop: 4 },
   stockBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
   },
-  inStockBg: {
-    backgroundColor: '#dcfce7',
-  },
-  outOfStockBg: {
-    backgroundColor: '#fee2e2',
-  },
   stockBadgeText: {
+    ...FONTS.semibold,
     fontSize: 11,
-    fontWeight: '600',
-  },
-  inStockText: {
-    color: '#16a34a',
-  },
-  outOfStockText: {
-    color: '#dc2626',
   },
   productImage: {
-    width: 64,
-    height: 64,
-    borderRadius: 10,
-    backgroundColor: '#f1f5f9',
+    width: 68,
+    height: 68,
+    borderRadius: 12,
   },
   noImage: {
-    width: 64,
-    height: 64,
-    borderRadius: 10,
-    backgroundColor: '#f1f5f9',
+    width: 68,
+    height: 68,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1106,15 +1388,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#eff6ff',
     marginTop: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
+    paddingVertical: 9,
+    borderRadius: 10,
   },
   quickEditText: {
+    ...FONTS.bold,
     fontSize: 12,
-    fontWeight: '700',
-    color: '#2563eb',
   },
   centerContainer: {
     flex: 1,
@@ -1122,9 +1402,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loadingText: {
+    ...FONTS.medium,
     marginTop: 12,
     fontSize: 13,
-    color: '#64748b',
   },
   emptyContainer: {
     alignItems: 'center',
@@ -1132,20 +1412,37 @@ const styles = StyleSheet.create({
     paddingVertical: 60,
   },
   emptyTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#64748b',
+    ...FONTS.bold,
+    fontSize: 15,
     marginTop: 10,
+  },
+  floatingBar: {
+    position: 'absolute',
+    bottom: 14,
+    left: 16,
+    right: 16,
+    borderRadius: 16,
+    padding: 10,
+    borderWidth: 1,
+    elevation: 6,
+  },
+  floatingActionBtn: {
+    paddingVertical: 13,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  floatingActionText: {
+    ...FONTS.bold,
+    color: '#FFFFFF',
+    fontSize: 13,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'center',
     padding: 20,
   },
   modalContent: {
-    backgroundColor: '#ffffff',
-    borderRadius: 20,
+    borderRadius: 22,
     padding: 20,
   },
   modalHeader: {
@@ -1155,99 +1452,85 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   modalTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#0f172a',
+    ...FONTS.bold,
+    fontSize: 15,
   },
   modalProductName: {
+    ...FONTS.semibold,
     fontSize: 13,
-    color: '#475569',
     textAlign: 'right',
-    marginBottom: 14,
-    backgroundColor: '#f8fafc',
-    padding: 10,
-    borderRadius: 8,
+    marginBottom: 12,
   },
   modalLabel: {
+    ...FONTS.semibold,
     fontSize: 12,
-    fontWeight: '600',
-    color: '#334155',
-    marginBottom: 6,
     textAlign: 'right',
+    marginBottom: 6,
+    marginTop: 6,
   },
   modalInput: {
-    backgroundColor: '#f8fafc',
+    ...FONTS.regular,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 8,
+    borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 14,
-    marginBottom: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    marginBottom: 6,
   },
   modalActions: {
     flexDirection: 'row-reverse',
     gap: 10,
-    marginTop: 10,
+    marginTop: 14,
   },
   modalBtn: {
     flex: 1,
     paddingVertical: 12,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: 'center',
-  },
-  saveBtn: {
-    backgroundColor: '#16a34a',
   },
   saveBtnText: {
+    ...FONTS.bold,
     color: '#fff',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  cancelModalBtn: {
-    backgroundColor: '#f1f5f9',
+    fontSize: 13,
   },
   cancelModalText: {
-    color: '#64748b',
-    fontSize: 14,
-    fontWeight: '600',
+    ...FONTS.semibold,
+    fontSize: 13,
   },
   variationRow: {
-    flexDirection: 'row-reverse',
+    flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 8,
+    borderWidth: 1,
   },
   variationTitle: {
+    ...FONTS.bold,
     fontSize: 13,
-    fontWeight: '700',
-    color: '#1e293b',
+    textAlign: 'right',
   },
   variationPrice: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#16a34a',
-    marginTop: 2,
+    ...FONTS.bold,
+    fontSize: 13,
+    marginTop: 3,
   },
   variationStock: {
+    ...FONTS.regular,
     fontSize: 11,
-    color: '#64748b',
     marginTop: 2,
   },
   varEditBtn: {
-    flexDirection: 'row',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
-    backgroundColor: '#eff6ff',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
   },
   varEditText: {
+    ...FONTS.bold,
     fontSize: 12,
-    color: '#2563eb',
-    fontWeight: '700',
-    marginLeft: 4,
   },
 });
